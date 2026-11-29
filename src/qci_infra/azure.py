@@ -183,11 +183,11 @@ def vm_health(arm: Arm, sub: str) -> dict[str, str]:
 METRICS = ("Percentage CPU", "Available Memory Percentage", "VmAvailabilityMetric")
 
 
-def vm_metrics(arm: Arm, sub: str, vm_id: str) -> dict[str, list[float]]:
-    """Last 30 min of 5-minute averages per metric, oldest first, gaps dropped."""
+def vm_metrics(arm: Arm, sub: str, vm_id: str, minutes: int) -> dict[str, list[float]]:
+    """Last `minutes` of 5-minute averages per metric, oldest first, gaps dropped."""
     names = quote(",".join(METRICS))
     d = arm.request("GET", sub, f"{vm_id}/providers/Microsoft.Insights/metrics?api-version=2023-10-01"
-                                f"&metricnames={names}&interval=PT5M&timespan=PT30M&aggregation=Average")
+                                f"&metricnames={names}&interval=PT5M&timespan=PT{minutes}M&aggregation=Average")
     out = {}
     for m in d.get("value", []):
         points = (m.get("timeseries") or [{}])[0].get("data", [])

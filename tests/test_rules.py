@@ -59,24 +59,23 @@ def test_one_finding_when_several_down_signals():
     assert kinds(f) == ["vm-down"]
 
 
-def test_cpu_high_needs_whole_window():
-    assert kinds(vm_findings(SUB, [vm()], {}, metrics(cpu=(95, 96, 97)), TH, "qci-monitor")) == ["cpu-high"]
-    assert vm_findings(SUB, [vm()], {}, metrics(cpu=(50, 96, 97)), TH, "qci-monitor") == []
-    assert vm_findings(SUB, [vm()], {}, metrics(cpu=(96, 97)), TH, "qci-monitor") == []  # too few points
+def test_cpu_high_needs_a_full_hour_above_90():
+    hour = (95,) * 12  # twelve 5-minute points
+    f = vm_findings(SUB, [vm()], {}, metrics(cpu=hour), TH, "qci-monitor")
+    assert kinds(f) == ["cpu-high"]
+    assert "for 60 min" in f[0].summary
+    assert vm_findings(SUB, [vm()], {}, metrics(cpu=(50,) + hour[1:]), TH, "qci-monitor") == []  # one dip
+    assert vm_findings(SUB, [vm()], {}, metrics(cpu=hour[1:]), TH, "qci-monitor") == []  # only 55 min
+    assert vm_findings(SUB, [vm()], {}, metrics(cpu=(90,) * 12), TH, "qci-monitor") == []  # must be above 90
 
 
-def test_memory_low():
-    assert kinds(vm_findings(SUB, [vm()], {}, metrics(mem=(8, 6, 5)), TH, "qci-monitor")) == ["mem-low"]
-
-
-def test_sql_vm_uses_lower_memory_threshold():
-    sql_vm = {**vm(), "sql": True}
-    assert vm_findings(SUB, [sql_vm], {}, metrics(mem=(5, 4, 3)), TH, "qci-monitor") == []
-    assert kinds(vm_findings(SUB, [sql_vm], {}, metrics(mem=(1, 1, 1)), TH, "qci-monitor")) == ["mem-low"]
+def test_low_memory_does_not_alert():
+    assert vm_findings(SUB, [vm()], {}, metrics(mem=(1, 1, 1)), TH, "qci-monitor") == []
+    assert vm_findings(SUB, [{**vm(), "sql": True}], {}, metrics(mem=(0,) * 12), TH, "qci-monitor") == []
 
 
 def test_metrics_skipped_when_vm_down():
-    f = vm_findings(SUB, [vm(power="PowerState/deallocated")], {}, metrics(cpu=(99, 99, 99)), TH, "qci-monitor")
+    f = vm_findings(SUB, [vm(power="PowerState/deallocated")], {}, metrics(cpu=(99,) * 12), TH, "qci-monitor")
     assert kinds(f) == ["vm-down"]
 
 

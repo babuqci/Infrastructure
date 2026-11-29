@@ -18,9 +18,7 @@ class Subscription:
 @dataclass(frozen=True)
 class Thresholds:
     cpu_percent: float = 90
-    mem_available_percent: float = 10
-    mem_available_percent_sql: float = 2  # SQL Server holds most RAM by design
-    window_points: int = 3  # 5-minute points: 3 = 15 minutes sustained
+    window_points: int = 12  # 5-minute points: 12 = 1 hour sustained
     cost_spike_ratio: float = 1.5
     cost_spike_min_usd: float = 100
 

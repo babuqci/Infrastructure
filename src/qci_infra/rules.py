@@ -11,6 +11,7 @@ MEM = "Available Memory Percentage"
 AVAIL = "VmAvailabilityMetric"
 STOPPED_POWER = {"PowerState/stopped", "PowerState/stopping", "PowerState/deallocated", "PowerState/deallocating"}
 
+# mem-low is no longer raised; it stays in scope so any alert still open from before resolves.
 VM_KINDS = ("vm-down", "vm-degraded", "cpu-high", "mem-low")
 METRIC_KINDS = ("cpu-high", "mem-low")
 
@@ -57,11 +58,6 @@ def vm_findings(sub, vms, health, metrics, th: Thresholds, ignore_tag: str) -> l
         if len(cpu) == n and min(cpu) > th.cpu_percent:
             out.append(Finding("cpu-high", sub, name,
                                f"{name} CPU above {th.cpu_percent:g}% for {n * 5} min (now {cpu[-1]:.0f}%)"))
-        mem = m.get(MEM, [])[-n:]
-        mem_th = th.mem_available_percent_sql if vm.get("sql") else th.mem_available_percent
-        if len(mem) == n and max(mem) < mem_th:
-            out.append(Finding("mem-low", sub, name,
-                               f"{name} available memory below {mem_th:g}% for {n * 5} min (now {mem[-1]:.0f}%)"))
     return out
 
 

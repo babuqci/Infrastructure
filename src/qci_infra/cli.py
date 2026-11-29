@@ -87,7 +87,9 @@ def check(cfg: Config, dry_run: bool):
             if vm.get("power") in STOPPED_POWER:
                 continue
             try:
-                metrics[vm["id"].lower()] = azure.vm_metrics(arm, s.id, vm["id"])
+                # window plus 15 min of slack: the newest 5-minute buckets are often still empty
+                metrics[vm["id"].lower()] = azure.vm_metrics(arm, s.id, vm["id"],
+                                                             (cfg.thresholds.window_points + 3) * 5)
             except Exception as e:
                 failed.append(vm["name"])
                 log(f"{s.name}: metrics failed for {vm['name']}: {e}")

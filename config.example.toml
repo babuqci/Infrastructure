@@ -19,9 +19,7 @@ api_key_file = "~/.config/qci-infra/sendgrid.key"  # one line, chmod 600
 
 [thresholds]
 cpu_percent = 90
-mem_available_percent = 10
-mem_available_percent_sql = 2   # VMs with SQL Server (it holds most RAM by design)
-window_points = 3          # 5-minute points (3 = sustained 15 min)
+window_points = 12         # 5-minute points (12 = sustained 1 hour)
 cost_spike_ratio = 1.5
 cost_spike_min_usd = 100
 
