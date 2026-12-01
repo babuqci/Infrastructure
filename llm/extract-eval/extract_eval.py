@@ -28,6 +28,9 @@ import httpx
 
 ROUTER_URL = "https://router.huggingface.co/v1/chat/completions"
 DEFAULT_MODEL = "nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16:deepinfra"
+# Providers vetted for zero data retention. Routing policies such as :fastest
+# or :cheapest pick a provider automatically and are therefore not allowed.
+ALLOWED_PROVIDERS = {"deepinfra"}
 DOC_SUFFIXES = {".txt", ".md", ".pdf", ".png", ".jpg", ".jpeg"}
 IMAGE_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
 # A PDF with less extractable text per page than this is treated as scanned.
@@ -173,8 +176,9 @@ def main() -> int:
     )
     args = ap.parse_args()
 
-    if ":" not in args.model:
-        sys.exit("--model must name a provider (e.g. ...:deepinfra); automatic routing is not allowed")
+    repo, _, provider = args.model.rpartition(":")
+    if not repo or provider not in ALLOWED_PROVIDERS:
+        sys.exit(f"--model must end with :<provider>, one of {sorted(ALLOWED_PROVIDERS)}")
     schema = json.loads(args.schema.read_text())
     docs = sorted(p for p in args.samples.iterdir() if p.suffix.lower() in DOC_SUFFIXES)
     if not docs:
@@ -201,9 +205,15 @@ def main() -> int:
                     client, args.model, schema, document_content(doc), args.reasoning_effort
                 )
             except (httpx.HTTPError, json.JSONDecodeError, KeyError, ValueError) as exc:
-                detail = exc.response.text[:300] if isinstance(exc, httpx.HTTPStatusError) else ""
-                record["error"] = f"{type(exc).__name__}: {exc} {detail}".strip()
-                print(f"FAIL {doc.name}: {record['error']}")
+                # Provider error bodies can echo document content, so they go only
+                # to the gitignored results file; the console gets the status.
+                if isinstance(exc, httpx.HTTPStatusError):
+                    summary = f"HTTP {exc.response.status_code}"
+                    record["error"] = f"{summary}: {exc.response.text[:300]}"
+                else:
+                    summary = type(exc).__name__
+                    record["error"] = summary
+                print(f"FAIL {doc.name}: {summary}")
                 for field in expected:
                     field_hits.setdefault(field, []).append(False)
                 out.write(json.dumps(record) + "\n")

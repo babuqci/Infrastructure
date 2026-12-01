@@ -53,7 +53,9 @@ uv run llm/extract-eval/extract_eval.py --reasoning-effort none
 `--reasoning-effort none` turns off the model's hidden reasoning: about 3x faster
 and cheaper. Compare both on your samples before choosing.
 
-Other options: `--samples DIR`, `--schema FILE`, `--model id:provider`.
+Other options: `--samples DIR`, `--schema FILE`, `--model id:provider`. Only
+providers in `ALLOWED_PROVIDERS` (currently `deepinfra`) are accepted; add one there
+only after checking its data-retention terms.
 
 The token comes from `HF_TOKEN` if set, else `~/.cache/huggingface/token`. It needs
 the "Make calls to Inference Providers" permission.
