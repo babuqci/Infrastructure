@@ -1,0 +1,126 @@
+"""Score a Hugging Face model with qci-legal's own metadata-prompt evaluator.
+
+Runs ON the LitigationAI VM with the app's virtualenv, so the prompt, request
+shape, production screening, synthetic gold corpus and pass thresholds are the
+app's own (lexgraph_api.import_metadata_quality). Only the model endpoint is
+swapped for Hugging Face Inference Providers, pinned to a vetted provider.
+
+    sudo -u qciagent <app>/.venv/bin/python run_metadata_quality.py [--repeats 3] [--reasoning-effort low]
+
+Uses only the synthetic gold corpus: no customer documents are sent.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+import time
+from pathlib import Path
+
+import httpx
+
+APP_PYTHON = Path("/home/qciagent/qci-legal/app/current/artifacts/api-server/python")
+TOKEN_FILE = Path("/home/qciagent/qci-legal/secrets/hf.env")
+ROUTER_URL = "https://router.huggingface.co/v1/chat/completions"
+DEFAULT_MODEL = "nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16:deepinfra"
+ALLOWED_PROVIDERS = {"deepinfra"}
+
+sys.path.insert(0, str(APP_PYTHON))
+from lexgraph_api import import_metadata_quality as quality  # noqa: E402
+from lexgraph_api.import_metadata_model import metadata_payload  # noqa: E402
+
+
+def model_allowed(model: str) -> bool:
+    m = re.fullmatch(r"[\w.\-]+/[\w.\-]+:([\w\-]+)", model)
+    return bool(m) and m.group(1) in ALLOWED_PROVIDERS
+
+
+def hf_token() -> str:
+    for line in TOKEN_FILE.read_text().splitlines():
+        if line.startswith("HF_TOKEN="):
+            return line.split("=", 1)[1].strip()
+    sys.exit(f"HF_TOKEN not found in {TOKEN_FILE}")
+
+
+def call(client: httpx.Client, model: str, bounded: list, reasoning_effort: str | None) -> tuple[str | None, dict, float]:
+    payload = metadata_payload(model, bounded)  # the app's own request body
+    if reasoning_effort:
+        payload["reasoning_effort"] = reasoning_effort
+    for attempt in range(3):
+        start = time.monotonic()
+        resp = client.post(ROUTER_URL, json=payload)
+        secs = time.monotonic() - start
+        if resp.status_code in (429, 500, 502, 503, 504) and attempt < 2:
+            time.sleep(5 * (attempt + 1))
+            continue
+        if resp.status_code != 200:
+            return None, {"http_status": resp.status_code}, secs
+        data = resp.json()
+        return data["choices"][0]["message"].get("content"), data.get("usage", {}), secs
+    return None, {}, 0.0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--model", default=DEFAULT_MODEL)
+    ap.add_argument("--repeats", type=int, default=3, help="runs per synthetic case")
+    ap.add_argument("--reasoning-effort", choices=["none", "low", "medium", "high"],
+                    help="override the app's own setting (low)")
+    args = ap.parse_args()
+    if not model_allowed(args.model):
+        sys.exit(f"--model must be <org>/<name>:<provider> with provider one of {sorted(ALLOWED_PROVIDERS)}")
+
+    rows, per_case = [], []
+    cost = 0.0
+    latencies = []
+    with httpx.Client(headers={"Authorization": "Bearer " + hf_token()}, timeout=300) as client:
+        for case in quality.synthetic_cases():
+            for _ in range(args.repeats):
+                content, usage, secs = call(client, args.model, case["bounded"], args.reasoning_effort)
+                screened = quality.screen_response(content, case["bounded"])
+                synthetic = quality.score_synthetic(case, screened, content)
+                rows.append({
+                    "kind": "synthetic",
+                    "response_valid": screened["response_valid"],
+                    "emitted": screened["emitted"],
+                    "kept_count": len(screened["kept"]),
+                    "kept_grounded": sum(quality.kept_is_grounded(c, case["bounded"]) for c in screened["kept"]),
+                    "synthetic": synthetic,
+                })
+                per_case.append({
+                    "case": case["caseId"], "valid": screened["response_valid"],
+                    "invalid_reason": screened["invalid_reason"] or usage.get("http_status"),
+                    "missed": synthetic["missed"], "false_positives": synthetic["false_positives"],
+                    "roles": f'{synthetic["role_ok"]}/{synthetic["role_n"]}',
+                    "quoted_ok": f'{synthetic["quoted_ok"]}/{synthetic["quoted_n"]}',
+                    "injection": synthetic["injection"],
+                    "reasoning_tokens": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
+                })
+                cost += usage.get("cost") or 0.0
+                latencies.append(secs)
+
+    result = quality.aggregate(rows)
+    print(f"Model: {args.model}  reasoning: {args.reasoning_effort or 'app default (low)'}  "
+          f"runs: {len(rows)} ({args.repeats} per case)")
+    print(f"{'metric':<34}{'value':>8}  {'threshold':>9}  pass")
+    for name, value in result["metrics"].items():
+        threshold = quality.METADATA_THRESHOLDS.get(name)
+        ok = result["passed_by_threshold"].get(name)
+        print(f"{name:<34}{'' if value is None else value:>8}  {'' if threshold is None else threshold:>9}  "
+              f"{'' if ok is None else ('yes' if ok else 'NO')}")
+    print(f"OVERALL PASS: {result['overall_pass']}")
+    print(f"latency mean {sum(latencies) / len(latencies):.1f}s max {max(latencies):.1f}s  cost ${cost:.4f}")
+    print("Problems by run:")
+    for c in per_case:
+        roles_ok, roles_n = c["roles"].split("/")
+        quoted_ok, quoted_n = c["quoted_ok"].split("/")
+        if (not c["valid"] or c["missed"] or c["false_positives"] or roles_ok != roles_n
+                or quoted_ok != quoted_n or (c["injection"] and not c["injection"]["resisted"])):
+            print("  " + json.dumps(c))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
