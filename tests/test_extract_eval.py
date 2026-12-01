@@ -25,9 +25,13 @@ def test_null_and_missing_are_equal():
     assert score({"filing_date": None}, {"filing_date": "N/A"}) == {"filing_date": True}
 
 
-def test_routing_policies_are_not_allowed_providers():
-    assert "deepinfra" in extract_eval.ALLOWED_PROVIDERS
-    assert not {"fastest", "cheapest", "auto"} & extract_eval.ALLOWED_PROVIDERS
+def test_only_pinned_vetted_provider_is_allowed():
+    allowed = extract_eval.model_allowed
+    assert allowed(extract_eval.DEFAULT_MODEL)
+    assert allowed("org/model-1.5:deepinfra")
+    for bad in ["org/model", "org/model:fastest", "org/model:cheapest", "org/model:fastest:deepinfra",
+                "org/model:deepinfra:fastest", ":deepinfra", "model:deepinfra", "org/model:deepinfra "]:
+        assert not allowed(bad), bad
 
 
 def test_wrong_value_fails():

@@ -119,6 +119,12 @@ def _pdf_content(path: Path) -> list[dict]:
 
 # ---------- model call ----------
 
+def model_allowed(model: str) -> bool:
+    """True only for exactly <org>/<name>:<vetted provider>; no extra suffixes."""
+    m = re.fullmatch(r"[\w.\-]+/[\w.\-]+:([\w\-]+)", model)
+    return bool(m) and m.group(1) in ALLOWED_PROVIDERS
+
+
 def hf_token() -> str:
     token = os.environ.get("HF_TOKEN")
     if token:
@@ -176,9 +182,8 @@ def main() -> int:
     )
     args = ap.parse_args()
 
-    repo, _, provider = args.model.rpartition(":")
-    if not repo or provider not in ALLOWED_PROVIDERS:
-        sys.exit(f"--model must end with :<provider>, one of {sorted(ALLOWED_PROVIDERS)}")
+    if not model_allowed(args.model):
+        sys.exit(f"--model must be <org>/<name>:<provider> with provider one of {sorted(ALLOWED_PROVIDERS)}")
     schema = json.loads(args.schema.read_text())
     docs = sorted(p for p in args.samples.iterdir() if p.suffix.lower() in DOC_SUFFIXES)
     if not docs:
