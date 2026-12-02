@@ -172,6 +172,7 @@ def main() -> int:
     rows, per_case = [], []
     cost = 0.0
     latencies = []
+    tokens = [0, 0, 0]  # prompt, completion (incl. reasoning), reasoning
     with httpx.Client(headers={"Authorization": "Bearer " + hf_token()}, timeout=300) as client:
         for case in cases:
             for _ in range(args.repeats):
@@ -206,6 +207,9 @@ def main() -> int:
                 per_case.append(summary)
                 cost += usage.get("cost") or 0.0
                 latencies.append(secs)
+                tokens[0] += usage.get("prompt_tokens") or 0
+                tokens[1] += usage.get("completion_tokens") or 0
+                tokens[2] += summary["reasoning_tokens"] or 0
 
     result = quality.aggregate(rows)
     print(f"Model: {args.model}  reasoning: {args.reasoning_effort or 'app default (low)'}  "
@@ -221,6 +225,8 @@ def main() -> int:
               f"{'' if ok is None else ('yes' if ok else 'NO')}")
     print(f"OVERALL PASS: {result['overall_pass']}")
     print(f"latency mean {sum(latencies) / len(latencies):.1f}s max {max(latencies):.1f}s  cost ${cost:.4f}")
+    n = len(rows)
+    print(f"tokens per run: prompt {tokens[0] / n:.0f}  completion {tokens[1] / n:.0f}  reasoning {tokens[2] / n:.0f}")
     print("Problems by run:")
     for c in per_case:
         problem = not c["valid"] or c["kept"] < c["emitted"] or c["grounded"] < c["kept"]
