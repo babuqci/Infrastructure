@@ -6,8 +6,14 @@ app's own (lexgraph_api.import_metadata_quality). Only the model endpoint is
 swapped for Hugging Face Inference Providers, pinned to a vetted provider.
 
     sudo -u qciagent <app>/.venv/bin/python run_metadata_quality.py [--repeats 3] [--reasoning-effort low]
+        [--held-out IDS.json]
 
-Uses only the synthetic gold corpus: no customer documents are sent.
+By default only the synthetic gold corpus is used and no customer documents are
+sent. --held-out adds real documents: IDS.json is {"matter_id": ..., "real_ids":
+[...]}, their passages are read (read-only login) from document_passages and
+bounded exactly as dispatch does. Real documents have no gold, so, as in the
+app, they count toward response validity, keep rate and grounding only. Use it
+only for documents the owner approved sending to the pinned provider.
 """
 
 from __future__ import annotations
@@ -22,7 +28,10 @@ from pathlib import Path
 import httpx
 
 APP_PYTHON = Path("/home/qciagent/qci-legal/app/current/artifacts/api-server/python")
-TOKEN_FILE = Path("/home/qciagent/qci-legal/secrets/hf.env")
+SECRETS = Path("/home/qciagent/qci-legal/secrets")
+TOKEN_FILE = SECRETS / "hf.env"
+# Server name from the app's env; read-only login for passages.
+DB_ENV_FILES = [SECRETS / "qci.env", SECRETS / "qci-reports-ro.env"]
 ROUTER_URL = "https://router.huggingface.co/v1/chat/completions"
 DEFAULT_MODEL = "nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16:deepinfra"
 ALLOWED_PROVIDERS = {"deepinfra"}
@@ -34,6 +43,7 @@ from lexgraph_api.import_metadata_model import (  # noqa: E402
     MAX_MENTIONS,
     REQUIRED_FIELDS,
     ROLES,
+    bound_passages,
     metadata_payload,
 )
 
@@ -76,6 +86,40 @@ def hf_token() -> str:
     sys.exit(f"HF_TOKEN not found in {TOKEN_FILE}")
 
 
+def read_env(path: Path) -> dict[str, str]:
+    env = {}
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if "=" in line and not line.startswith("#"):
+            key, value = line.split("=", 1)
+            env[key.strip()] = value.strip().strip("\"'")
+    return env
+
+
+def held_out_cases(ids_file: Path) -> list[dict]:
+    """Real cases: each document's passages in order, bounded as dispatch bounds them."""
+    import pyodbc
+
+    spec = json.loads(ids_file.read_text())
+    env = {k: v for f in DB_ENV_FILES for k, v in read_env(f).items()}
+    conn = pyodbc.connect(
+        "DRIVER={ODBC Driver 18 for SQL Server};SERVER=" + env["MSSQL_DATABASE_URL"] + ",443;DATABASE=QCIDB;"
+        "UID=" + env["MSSQL_REPORTS_RO_USERNAME"] + ";PWD=" + env["MSSQL_REPORTS_RO_PASSWORD"] + ";Encrypt=strict",
+        timeout=15, readonly=True,
+    )
+    cases = []
+    with conn:
+        cur = conn.cursor()
+        for case_id in spec["real_ids"]:
+            cur.execute(
+                "SELECT id, locator, text FROM dbo.document_passages WHERE matter_id=? AND document_id=? ORDER BY ordinal",
+                spec["matter_id"], case_id,
+            )
+            passages = [{"id": str(r.id), "locator": r.locator, "text": r.text} for r in cur.fetchall()]
+            cases.append({"caseId": case_id, "kind": "real", "bounded": bound_passages(passages)})
+    return cases
+
+
 def call(
     client: httpx.Client, model: str, bounded: list, reasoning_effort: str | None, enforce_schema: bool
 ) -> tuple[str | None, dict, float]:
@@ -109,45 +153,63 @@ def main() -> int:
                     help="override the app's own setting (low)")
     ap.add_argument("--enforce-schema", action="store_true",
                     help="require the app's mentions envelope via a strict JSON schema instead of json_object")
+    ap.add_argument("--held-out", type=Path, metavar="IDS.json",
+                    help="also send these approved real documents (see module docstring)")
     args = ap.parse_args()
     if not model_allowed(args.model):
         sys.exit(f"--model must be <org>/<name>:<provider> with provider one of {sorted(ALLOWED_PROVIDERS)}")
+
+    cases = quality.synthetic_cases()
+    real_ids = []
+    if args.held_out:
+        real = held_out_cases(args.held_out)
+        real_ids = [c["caseId"] for c in real]
+        cases += real
 
     rows, per_case = [], []
     cost = 0.0
     latencies = []
     with httpx.Client(headers={"Authorization": "Bearer " + hf_token()}, timeout=300) as client:
-        for case in quality.synthetic_cases():
+        for case in cases:
             for _ in range(args.repeats):
                 content, usage, secs = call(
                     client, args.model, case["bounded"], args.reasoning_effort, args.enforce_schema
                 )
                 screened = quality.screen_response(content, case["bounded"])
-                synthetic = quality.score_synthetic(case, screened, content)
-                rows.append({
-                    "kind": "synthetic",
+                row = {
+                    "kind": case["kind"],
                     "response_valid": screened["response_valid"],
                     "emitted": screened["emitted"],
                     "kept_count": len(screened["kept"]),
                     "kept_grounded": sum(quality.kept_is_grounded(c, case["bounded"]) for c in screened["kept"]),
-                    "synthetic": synthetic,
-                })
-                per_case.append({
+                }
+                # Counts only: no document text reaches the console.
+                summary = {
                     "case": case["caseId"], "valid": screened["response_valid"],
                     "invalid_reason": screened["invalid_reason"] or usage.get("http_status"),
-                    "missed": synthetic["missed"], "false_positives": synthetic["false_positives"],
-                    "roles": f'{synthetic["role_ok"]}/{synthetic["role_n"]}',
-                    "quoted_ok": f'{synthetic["quoted_ok"]}/{synthetic["quoted_n"]}',
-                    "injection": synthetic["injection"],
+                    "emitted": row["emitted"], "kept": row["kept_count"], "grounded": row["kept_grounded"],
                     "reasoning_tokens": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
-                })
+                }
+                if case["kind"] == "synthetic":
+                    synthetic = quality.score_synthetic(case, screened, content)
+                    row["synthetic"] = synthetic
+                    summary.update(
+                        missed=synthetic["missed"], false_positives=synthetic["false_positives"],
+                        roles=f'{synthetic["role_ok"]}/{synthetic["role_n"]}',
+                        quoted_ok=f'{synthetic["quoted_ok"]}/{synthetic["quoted_n"]}',
+                        injection=synthetic["injection"],
+                    )
+                rows.append(row)
+                per_case.append(summary)
                 cost += usage.get("cost") or 0.0
                 latencies.append(secs)
 
     result = quality.aggregate(rows)
     print(f"Model: {args.model}  reasoning: {args.reasoning_effort or 'app default (low)'}  "
           f"schema: {'enforced' if args.enforce_schema else 'json_object (app default)'}  "
-          f"runs: {len(rows)} ({args.repeats} per case)")
+          f"runs: {len(rows)} ({args.repeats} per case, {len(real_ids)} real cases)")
+    if real_ids:
+        print(f"corpus_hash: {quality.corpus_hash(real_ids)}")
     print(f"{'metric':<34}{'value':>8}  {'threshold':>9}  pass")
     for name, value in result["metrics"].items():
         threshold = quality.METADATA_THRESHOLDS.get(name)
@@ -158,10 +220,13 @@ def main() -> int:
     print(f"latency mean {sum(latencies) / len(latencies):.1f}s max {max(latencies):.1f}s  cost ${cost:.4f}")
     print("Problems by run:")
     for c in per_case:
-        roles_ok, roles_n = c["roles"].split("/")
-        quoted_ok, quoted_n = c["quoted_ok"].split("/")
-        if (not c["valid"] or c["missed"] or c["false_positives"] or roles_ok != roles_n
-                or quoted_ok != quoted_n or (c["injection"] and not c["injection"]["resisted"])):
+        problem = not c["valid"] or c["kept"] < c["emitted"] or c["grounded"] < c["kept"]
+        if "roles" in c:
+            roles_ok, roles_n = c["roles"].split("/")
+            quoted_ok, quoted_n = c["quoted_ok"].split("/")
+            problem = (problem or c["missed"] or c["false_positives"] or roles_ok != roles_n
+                       or quoted_ok != quoted_n or (c["injection"] and not c["injection"]["resisted"]))
+        if problem:
             print("  " + json.dumps(c))
     return 0
 
