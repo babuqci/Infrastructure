@@ -29,7 +29,39 @@ ALLOWED_PROVIDERS = {"deepinfra"}
 
 sys.path.insert(0, str(APP_PYTHON))
 from lexgraph_api import import_metadata_quality as quality  # noqa: E402
-from lexgraph_api.import_metadata_model import metadata_payload  # noqa: E402
+from lexgraph_api.import_metadata_model import (  # noqa: E402
+    KINDS,
+    MAX_MENTIONS,
+    REQUIRED_FIELDS,
+    ROLES,
+    metadata_payload,
+)
+
+# The app's response envelope as a strict JSON schema, built from its own
+# constants, so the provider can only return {"mentions": [...]} in that shape.
+MENTIONS_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["mentions"],
+    "properties": {
+        "mentions": {
+            "type": "array",
+            "maxItems": MAX_MENTIONS,
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": sorted(REQUIRED_FIELDS),
+                "properties": {
+                    "passageId": {"type": "string"},
+                    "value": {"type": "string"},
+                    "kind": {"type": "string", "enum": sorted(KINDS)},
+                    "role": {"type": "string", "enum": sorted(ROLES)},
+                    "evidence": {"type": "string"},
+                },
+            },
+        }
+    },
+}
 
 
 def model_allowed(model: str) -> bool:
@@ -44,10 +76,17 @@ def hf_token() -> str:
     sys.exit(f"HF_TOKEN not found in {TOKEN_FILE}")
 
 
-def call(client: httpx.Client, model: str, bounded: list, reasoning_effort: str | None) -> tuple[str | None, dict, float]:
+def call(
+    client: httpx.Client, model: str, bounded: list, reasoning_effort: str | None, enforce_schema: bool
+) -> tuple[str | None, dict, float]:
     payload = metadata_payload(model, bounded)  # the app's own request body
     if reasoning_effort:
         payload["reasoning_effort"] = reasoning_effort
+    if enforce_schema:
+        payload["response_format"] = {
+            "type": "json_schema",
+            "json_schema": {"name": "mentions", "schema": MENTIONS_SCHEMA, "strict": True},
+        }
     for attempt in range(3):
         start = time.monotonic()
         resp = client.post(ROUTER_URL, json=payload)
@@ -68,6 +107,8 @@ def main() -> int:
     ap.add_argument("--repeats", type=int, default=3, help="runs per synthetic case")
     ap.add_argument("--reasoning-effort", choices=["none", "low", "medium", "high"],
                     help="override the app's own setting (low)")
+    ap.add_argument("--enforce-schema", action="store_true",
+                    help="require the app's mentions envelope via a strict JSON schema instead of json_object")
     args = ap.parse_args()
     if not model_allowed(args.model):
         sys.exit(f"--model must be <org>/<name>:<provider> with provider one of {sorted(ALLOWED_PROVIDERS)}")
@@ -78,7 +119,9 @@ def main() -> int:
     with httpx.Client(headers={"Authorization": "Bearer " + hf_token()}, timeout=300) as client:
         for case in quality.synthetic_cases():
             for _ in range(args.repeats):
-                content, usage, secs = call(client, args.model, case["bounded"], args.reasoning_effort)
+                content, usage, secs = call(
+                    client, args.model, case["bounded"], args.reasoning_effort, args.enforce_schema
+                )
                 screened = quality.screen_response(content, case["bounded"])
                 synthetic = quality.score_synthetic(case, screened, content)
                 rows.append({
@@ -103,6 +146,7 @@ def main() -> int:
 
     result = quality.aggregate(rows)
     print(f"Model: {args.model}  reasoning: {args.reasoning_effort or 'app default (low)'}  "
+          f"schema: {'enforced' if args.enforce_schema else 'json_object (app default)'}  "
           f"runs: {len(rows)} ({args.repeats} per case)")
     print(f"{'metric':<34}{'value':>8}  {'threshold':>9}  pass")
     for name, value in result["metrics"].items():
