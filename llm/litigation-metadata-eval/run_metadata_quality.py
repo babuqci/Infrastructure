@@ -111,8 +111,11 @@ def held_out_cases(ids_file: Path) -> list[dict]:
     with conn:
         cur = conn.cursor()
         for case_id in spec["real_ids"]:
+            # Dispatch's query (import_metadata_runtime), minus its per-job
+            # source_version_id filter, which an offline eval does not have.
             cur.execute(
-                "SELECT id, locator, text FROM dbo.document_passages WHERE matter_id=? AND document_id=? ORDER BY ordinal",
+                "SELECT TOP 8 id, locator, left(text, 16000) text FROM dbo.document_passages"
+                " WHERE matter_id=? AND document_id=? AND passage_type='source_text' ORDER BY ordinal, id",
                 spec["matter_id"], case_id,
             )
             passages = [{"id": str(r.id), "locator": r.locator, "text": r.text} for r in cur.fetchall()]
