@@ -19,6 +19,7 @@ if ((Test-Path -LiteralPath $saveDir) -and ((Get-Item -LiteralPath $saveDir -For
 New-Item -ItemType Directory -Force $saveDir | Out-Null
 # Users may create folders in ProgramData: make the save folder admins/SYSTEM only before writing to it.
 icacls $saveDir /setowner '*S-1-5-32-544' /q | Out-Null
+if ($LASTEXITCODE) { throw ('Could not take ownership of ' + $saveDir + '; nothing changed') }
 icacls $saveDir /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' /q | Out-Null
 if ($LASTEXITCODE) { throw ('Could not restrict ' + $saveDir + '; nothing changed') }
 foreach ($p in $paths) {
@@ -28,6 +29,7 @@ foreach ($p in $paths) {
         if ($x.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw ($x.FullName + ' is a junction/link; nothing changed') }
     }
     icacls $p /setowner '*S-1-5-32-544' /q | Out-Null
+    if ($LASTEXITCODE) { throw ('Could not take ownership of ' + $p + '; nothing changed') }
     $save = Join-Path $saveDir (($p -replace '[:\\]', '_') + '_' + $stamp + '.acl')
     icacls $p /save $save /t /c /q | Out-Null
     if ($LASTEXITCODE) { throw ('Could not save the ACL of ' + $p + '; nothing changed') }
