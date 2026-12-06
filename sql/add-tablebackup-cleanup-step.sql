@@ -20,20 +20,27 @@ DECLARE @stepName sysname = N'Keep newest 5 table backup sets';
 DECLARE @ps nvarchar(max) = N'
 $root = ''K:\SQLBackup\qcidb\TableBackups''
 $keep = 5
-$me = [Security.Principal.WindowsIdentity]::GetCurrent().Name   # NT Service\SQLSERVERAGENT, which the export runs as
+$me = [Security.Principal.WindowsIdentity]::GetCurrent().User   # SID of NT Service\SQLSERVERAGENT, which the export runs as
 $limit = (Get-Date).AddHours(1)
+$inv = [Globalization.CultureInfo]::InvariantCulture
 $sets = @()
 foreach ($d in @(Get-ChildItem -LiteralPath $root -Directory)) {
-    $ok = $d.Name -match ''^\d{8}_\d{6}$''
-    if ($ok) { $ok = -not ($d.Attributes -band [IO.FileAttributes]::ReparsePoint) }                 # no junctions/links
-    if ($ok) { $ok = (Get-Acl -LiteralPath $d.FullName).Owner -eq $me }                            # made by the export
-    if ($ok) { $ok = [datetime]::ParseExact($d.Name, ''yyyyMMdd_HHmmss'', $null) -le $limit }    # not future-dated
+    $dt = [datetime]::MinValue
+    $ok = ($d.Name -match ''^\d{8}_\d{6}$'') -and
+          [datetime]::TryParseExact($d.Name, ''yyyyMMdd_HHmmss'', $inv, [Globalization.DateTimeStyles]::None, [ref]$dt) -and
+          ($dt -le $limit)                                                                         # a real, not future, date
+    if ($ok) { $ok = -not ($d.Attributes -band [IO.FileAttributes]::ReparsePoint) }               # not a junction/link
+    if ($ok) {                                                                                     # made by the export
+        try { $ok = (Get-Acl -LiteralPath $d.FullName).GetOwner([Security.Principal.SecurityIdentifier]) -eq $me } catch { $ok = $false }
+    }
     if ($ok) { $sets += $d } else { Write-Output (''Ignoring '' + $d.FullName + '' (not an export set)'') }
 }
 $sets = @($sets | Sort-Object Name -Descending)
 foreach ($d in @($sets | Select-Object -Skip $keep)) {
     Write-Output (''Deleting '' + $d.FullName)
-    Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction Stop
+    # rd /s removes any junction or link inside the set without following it (Remove-Item -Recurse may follow one).
+    & cmd.exe /d /c rd /s /q $d.FullName
+    if (Test-Path -LiteralPath $d.FullName) { throw (''Could not delete '' + $d.FullName) }
 }
 Write-Output (''Kept '' + [Math]::Min($keep, $sets.Count) + '' of '' + $sets.Count + '' table backup sets in '' + $root)';
 
