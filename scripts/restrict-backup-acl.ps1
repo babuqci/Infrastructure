@@ -23,6 +23,11 @@ icacls $saveDir /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI
 if ($LASTEXITCODE) { throw ('Could not restrict ' + $saveDir + '; nothing changed') }
 foreach ($p in $paths) {
     New-Item -ItemType Directory -Force $p | Out-Null   # LammesPlayerSQL had no backup folder yet
+    # Users may create folders on K:, so the path or a parent could be a planted junction: refuse those.
+    for ($x = Get-Item -LiteralPath $p -Force; $x; $x = $x.Parent) {
+        if ($x.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw ($x.FullName + ' is a junction/link; nothing changed') }
+    }
+    icacls $p /setowner '*S-1-5-32-544' /q | Out-Null
     $save = Join-Path $saveDir (($p -replace '[:\\]', '_') + '_' + $stamp + '.acl')
     icacls $p /save $save /t /c /q | Out-Null
     if ($LASTEXITCODE) { throw ('Could not save the ACL of ' + $p + '; nothing changed') }
