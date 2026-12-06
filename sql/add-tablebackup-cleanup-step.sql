@@ -39,7 +39,7 @@ $sets = @($sets | Sort-Object Name -Descending)
 foreach ($d in @($sets | Select-Object -Skip $keep)) {
     Write-Output (''Deleting '' + $d.FullName)
     # rd /s removes any junction or link inside the set without following it (Remove-Item -Recurse may follow one).
-    & cmd.exe /d /c rd /s /q $d.FullName
+    & (Join-Path $env:SystemRoot ''System32\cmd.exe'') /d /c rd /s /q $d.FullName
     if (Test-Path -LiteralPath $d.FullName) { throw (''Could not delete '' + $d.FullName) }
 }
 Write-Output (''Kept '' + [Math]::Min($keep, $sets.Count) + '' of '' + $sets.Count + '' table backup sets in '' + $root)';
