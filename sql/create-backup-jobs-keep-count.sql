@@ -11,8 +11,8 @@
        history was purged), the step fails so the job shows up as failed. Runs as the SQL
        Server service (xp_delete_file), which owns the .bak files it wrote.
 
-  Targets are chosen by @@SERVERNAME: GRQCISQL01 (QCIDB, QCIDB_BETGRW) and LammesSQLServer
-  (qcidb), all on K:. Add a branch below to use it on another server.
+  Targets are chosen by @@SERVERNAME: GRQCISQL01 (QCIDB, QCIDB_BETGRW), LammesSQLServer
+  (qcidb) and LammesPlayerSQL (QCIDBDMZ), all on K:. Add a branch below to use it on another server.
   Safe to re-run: it drops and recreates the jobs. Run as sysadmin.
 */
 SET NOCOUNT ON;
@@ -25,6 +25,9 @@ IF @@SERVERNAME = N'GRQCISQL01'
 ELSE IF @@SERVERNAME = N'LammesSQLServer'
     INSERT @targets (db, dir, runAt) VALUES
         (N'qcidb', N'K:\MSSQL\Backup\QCIDB\', 13000);  -- 01:30, after the 01:00 LAMS_239_qcidb_backup table export
+ELSE IF @@SERVERNAME = N'LammesPlayerSQL'
+    INSERT @targets (db, dir, runAt) VALUES
+        (N'QCIDBDMZ', N'K:\MSSQL\Backup\QCIDBDMZ\', 13000);  -- 01:30
 IF NOT EXISTS (SELECT 1 FROM @targets)
 BEGIN
     RAISERROR(N'No backup targets defined for server %s; nothing created.', 16, 1, @@SERVERNAME);

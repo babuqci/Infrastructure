@@ -6,6 +6,7 @@ $ErrorActionPreference = 'Stop'
 $paths = switch ($env:COMPUTERNAME) {
     'GRQCISQL01'      { @('K:\MSSQL\Backup') }
     'LAMMESSQLSERVER' { @('K:\SQLBackup') }   # K:\MSSQL\Backup there already had no Users access
+    'LAMMESPLAYERSQL' { @('K:\MSSQL\Backup') }
     default           { @() }
 }
 if (-not $paths) { throw ('No backup folders defined for ' + $env:COMPUTERNAME) }
@@ -21,6 +22,7 @@ icacls $saveDir /setowner '*S-1-5-32-544' /q | Out-Null
 icacls $saveDir /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' /q | Out-Null
 if ($LASTEXITCODE) { throw ('Could not restrict ' + $saveDir + '; nothing changed') }
 foreach ($p in $paths) {
+    New-Item -ItemType Directory -Force $p | Out-Null   # LammesPlayerSQL had no backup folder yet
     $save = Join-Path $saveDir (($p -replace '[:\\]', '_') + '_' + $stamp + '.acl')
     icacls $p /save $save /t /c /q | Out-Null
     if ($LASTEXITCODE) { throw ('Could not save the ACL of ' + $p + '; nothing changed') }

@@ -101,7 +101,7 @@ def sql_findings(sub, name: str, h: dict, now: datetime, th: Sql) -> list[Findin
             f"{d['d']}: {d['free']:.0f} GB free of {d['size']:.0f} GB ({d['free'] / d['size'] * 100:.0f}%)"
             for d in low)))
     if "dbs" in h and not h.get("db"):
-        out.append(Finding("sql-db-missing", sub, name, f"{name}: database qcidb / qcidb-develop not found"))
+        out.append(Finding("sql-db-missing", sub, name, f"{name}: database qcidb / qcidbdmz / qcidb-develop not found"))
     elif h.get("db") and "bk" in h:
         full = (h["bk"] or {}).get("D")
         if not full:
