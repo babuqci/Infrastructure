@@ -12,7 +12,14 @@ if (-not $paths) { throw ('No backup folders defined for ' + $env:COMPUTERNAME) 
 
 $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
 $saveDir = 'C:\ProgramData\qci-acl-backup'
+if ((Test-Path -LiteralPath $saveDir) -and ((Get-Item -LiteralPath $saveDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw ($saveDir + ' is a junction/link; nothing changed')
+}
 New-Item -ItemType Directory -Force $saveDir | Out-Null
+# Users may create folders in ProgramData: make the save folder admins/SYSTEM only before writing to it.
+icacls $saveDir /setowner '*S-1-5-32-544' /q | Out-Null
+icacls $saveDir /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' /q | Out-Null
+if ($LASTEXITCODE) { throw ('Could not restrict ' + $saveDir + '; nothing changed') }
 foreach ($p in $paths) {
     $save = Join-Path $saveDir (($p -replace '[:\\]', '_') + '_' + $stamp + '.acl')
     icacls $p /save $save /t /c /q | Out-Null
