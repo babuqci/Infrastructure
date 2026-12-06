@@ -4,10 +4,10 @@
   Each job, daily:
     1. Full backup of <db> to <dir><db>_yyyyMMdd_HHmmss.bak (COMPRESSION, CHECKSUM), then
        RESTORE VERIFYONLY. If this fails, the job stops and nothing is deleted.
-    2. Keeps the newest @keepCount backups in <dir> and deletes the rest. Only files named
-       <db>_yyyyMMdd_HHmmss.bak (made by step 1) are counted or deleted; anything else in
-       the folder is left alone. Runs as the SQL Server service (xp_delete_file), which
-       owns the .bak files it wrote.
+    2. Keeps the newest @keepCount full backups of <db> in <dir> and deletes the rest. Only
+       files that msdb backup history records as full backups of <db> are counted or deleted,
+       newest by backup_finish_date; any other file in the folder is left alone. Runs as the
+       SQL Server service (xp_delete_file), which owns the .bak files it wrote.
 
   Written for GRQCISQL01 (QCIDB, QCIDB_BETGRW on K:). Set @targets before running elsewhere.
   Safe to re-run: it drops and recreates the jobs. Run as sysadmin.
@@ -26,22 +26,27 @@ RESTORE VERIFYONLY FROM DISK = @file WITH CHECKSUM;';
 
 DECLARE @trimTmpl nvarchar(max) = N'
 DECLARE @db sysname = N''{db}'', @dir nvarchar(260) = N''{dir}'', @keep int = {keep};
+IF @keep < 1 BEGIN RAISERROR(N''keep must be at least 1; nothing deleted.'', 16, 1); RETURN; END;
+-- Only backups SQL Server itself recorded (msdb history) are counted or deleted, ordered by when
+-- they finished, so files dropped into the folder by hand can never push real backups out.
 DECLARE @files TABLE (name nvarchar(260), depth int, isFile int);
 INSERT @files EXEC master.sys.xp_dirtree @dir, 1, 1;
-DECLARE @pattern nvarchar(400) = REPLACE(@db, N''_'', N''[_]'')
-    + N''[_][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][_][0-9][0-9][0-9][0-9][0-9][0-9].bak'';
-DECLARE @old TABLE (name nvarchar(260));
-INSERT @old SELECT name FROM @files WHERE isFile = 1 AND name LIKE @pattern
-    ORDER BY name DESC OFFSET @keep ROWS;  -- timestamp in the name: newest first
-DECLARE @name nvarchar(260), @path nvarchar(520);
-DECLARE c CURSOR LOCAL FAST_FORWARD FOR SELECT name FROM @old ORDER BY name;
-OPEN c; FETCH NEXT FROM c INTO @name;
+DECLARE @onDisk TABLE (path nvarchar(260) PRIMARY KEY, finished datetime);
+INSERT @onDisk (path, finished)
+SELECT m.physical_device_name, MAX(b.backup_finish_date)
+FROM msdb.dbo.backupset b JOIN msdb.dbo.backupmediafamily m ON m.media_set_id = b.media_set_id
+JOIN @files f ON f.isFile = 1 AND @dir + f.name = m.physical_device_name
+WHERE b.database_name = @db AND b.type = ''D'' AND LEFT(m.physical_device_name, LEN(@dir)) = @dir
+GROUP BY m.physical_device_name;
+DECLARE @path nvarchar(260);
+DECLARE c CURSOR LOCAL FAST_FORWARD FOR
+    SELECT path FROM @onDisk ORDER BY finished DESC OFFSET @keep ROWS;  -- skip the newest @keep
+OPEN c; FETCH NEXT FROM c INTO @path;
 WHILE @@FETCH_STATUS = 0
 BEGIN
-    SET @path = @dir + @name;
     PRINT N''Deleting '' + @path;
     EXEC master.sys.xp_delete_file 0, @path;
-    FETCH NEXT FROM c INTO @name;
+    FETCH NEXT FROM c INTO @path;
 END;
 CLOSE c; DEALLOCATE c;';
 
