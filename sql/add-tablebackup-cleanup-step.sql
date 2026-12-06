@@ -4,8 +4,10 @@
 
   The export (step 1, C:\Installation\Install_Scripts\QCI-Run-QCIDB-Backup.ps1) keeps 14
   sets itself; this step trims to 5 after each successful export. Only folders named
-  yyyyMMdd_HHmmss are counted or deleted. If the export fails, the job stops and nothing
-  is deleted. Runs as NT SERVICE\SQLSERVERAGENT, which owns the folders the export writes.
+  yyyyMMdd_HHmmss, not dated in the future, not junctions/links, and owned by the account
+  the step runs as (NT SERVICE\SQLSERVERAGENT, which the export also runs as) are counted
+  or deleted, so folders planted by other users can neither push real sets out nor be
+  followed. If the export fails, the job stops and nothing is deleted.
 
   Safe to re-run: replaces an earlier copy of the step. Run as sysadmin.
 */
@@ -18,7 +20,17 @@ DECLARE @stepName sysname = N'Keep newest 5 table backup sets';
 DECLARE @ps nvarchar(max) = N'
 $root = ''K:\SQLBackup\qcidb\TableBackups''
 $keep = 5
-$sets = @(Get-ChildItem -LiteralPath $root -Directory | Where-Object { $_.Name -match ''^\d{8}_\d{6}$'' } | Sort-Object Name -Descending)
+$me = [Security.Principal.WindowsIdentity]::GetCurrent().Name   # NT Service\SQLSERVERAGENT, which the export runs as
+$limit = (Get-Date).AddHours(1)
+$sets = @()
+foreach ($d in @(Get-ChildItem -LiteralPath $root -Directory)) {
+    $ok = $d.Name -match ''^\d{8}_\d{6}$''
+    if ($ok) { $ok = -not ($d.Attributes -band [IO.FileAttributes]::ReparsePoint) }                 # no junctions/links
+    if ($ok) { $ok = (Get-Acl -LiteralPath $d.FullName).Owner -eq $me }                            # made by the export
+    if ($ok) { $ok = [datetime]::ParseExact($d.Name, ''yyyyMMdd_HHmmss'', $null) -le $limit }    # not future-dated
+    if ($ok) { $sets += $d } else { Write-Output (''Ignoring '' + $d.FullName + '' (not an export set)'') }
+}
+$sets = @($sets | Sort-Object Name -Descending)
 foreach ($d in @($sets | Select-Object -Skip $keep)) {
     Write-Output (''Deleting '' + $d.FullName)
     Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction Stop
