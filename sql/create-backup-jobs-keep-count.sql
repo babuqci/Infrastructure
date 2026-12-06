@@ -5,9 +5,11 @@
     1. Full backup of <db> to <dir><db>_yyyyMMdd_HHmmss.bak (COMPRESSION, CHECKSUM), then
        RESTORE VERIFYONLY. If this fails, the job stops and nothing is deleted.
     2. Keeps the newest @keepCount full backups of <db> in <dir> and deletes the rest. Only
-       files that msdb backup history records as full backups of <db> are counted or deleted,
-       newest by backup_finish_date; any other file in the folder is left alone. Runs as the
-       SQL Server service (xp_delete_file), which owns the .bak files it wrote.
+       files named <db>_yyyyMMdd_HHmmss.bak that msdb history ALSO records as (non copy-only)
+       full backups of <db> are counted or deleted, newest by backup_finish_date; any other
+       file in the folder is left alone. If more than @keepCount such files remain (e.g. msdb
+       history was purged), the step fails so the job shows up as failed. Runs as the SQL
+       Server service (xp_delete_file), which owns the .bak files it wrote.
 
   Written for GRQCISQL01 (QCIDB, QCIDB_BETGRW on K:). Set @targets before running elsewhere.
   Safe to re-run: it drops and recreates the jobs. Run as sysadmin.
@@ -29,15 +31,19 @@ DECLARE @db sysname = N''{db}'', @dir nvarchar(260) = N''{dir}'', @keep int = {k
 IF @keep < 1 BEGIN RAISERROR(N''keep must be at least 1; nothing deleted.'', 16, 1); RETURN; END;
 -- Only backups SQL Server itself recorded (msdb history) are counted or deleted, ordered by when
 -- they finished, so files dropped into the folder by hand can never push real backups out.
+-- Second gate: the file name must also be one step 1 writes (<db>_yyyyMMdd_HHmmss.bak).
+DECLARE @pattern nvarchar(400) = REPLACE(REPLACE(@db, N''['', N''[[]''), N''_'', N''[_]'')
+    + N''[_][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][_][0-9][0-9][0-9][0-9][0-9][0-9].bak'';
 DECLARE @files TABLE (name nvarchar(260), depth int, isFile int);
 INSERT @files EXEC master.sys.xp_dirtree @dir, 1, 1;
+DELETE @files WHERE isFile = 0 OR name NOT LIKE @pattern;
 DECLARE @onDisk TABLE (path nvarchar(260) PRIMARY KEY, finished datetime);
 INSERT @onDisk (path, finished)
-SELECT m.physical_device_name, MAX(b.backup_finish_date)
+SELECT @dir + f.name, MAX(b.backup_finish_date)
 FROM msdb.dbo.backupset b JOIN msdb.dbo.backupmediafamily m ON m.media_set_id = b.media_set_id
-JOIN @files f ON f.isFile = 1 AND @dir + f.name = m.physical_device_name
-WHERE b.database_name = @db AND b.type = ''D'' AND LEFT(m.physical_device_name, LEN(@dir)) = @dir
-GROUP BY m.physical_device_name;
+JOIN @files f ON (@dir + f.name) COLLATE Latin1_General_CI_AS = m.physical_device_name COLLATE Latin1_General_CI_AS
+WHERE b.database_name = @db AND b.type = ''D'' AND b.is_copy_only = 0
+GROUP BY f.name;
 DECLARE @path nvarchar(260);
 DECLARE c CURSOR LOCAL FAST_FORWARD FOR
     SELECT path FROM @onDisk ORDER BY finished DESC OFFSET @keep ROWS;  -- skip the newest @keep
@@ -48,7 +54,16 @@ BEGIN
     EXEC master.sys.xp_delete_file 0, @path;
     FETCH NEXT FROM c INTO @path;
 END;
-CLOSE c; DEALLOCATE c;';
+CLOSE c; DEALLOCATE c;
+-- Fail loudly if more backups are left than kept (e.g. msdb history was purged), instead of
+-- silently letting old files pile up.
+DECLARE @left int;
+DELETE @files;
+INSERT @files EXEC master.sys.xp_dirtree @dir, 1, 1;
+SELECT @left = COUNT(*) FROM @files WHERE isFile = 1 AND name LIKE @pattern;
+IF @left > @keep
+    RAISERROR(N''%d backups of %s remain in %s (keep %d): some are missing from msdb history; delete by hand.'',
+              16, 1, @left, @db, @dir, @keep);';
 
 DECLARE @owner sysname = SUSER_SNAME(0x01);  -- sa (works even if the sa login is disabled)
 DECLARE @i int = 1, @n int = (SELECT MAX(id) FROM @targets);
