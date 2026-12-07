@@ -121,12 +121,17 @@ SET @cmd = REPLACE(REPLACE(REPLACE(@cmd, N'{target}', CAST(@targetMB AS nvarchar
 DECLARE @owner sysname = SUSER_SNAME(0x01), @desc nvarchar(512) = N'Shrink ' + @db + N' data file to '
     + CAST(@targetMB AS nvarchar(12)) + N' MB, rebuilding tables whose pages block the shrink. '
     + N'Managed by QCI Infrastructure repo (sql/create-shrink-qcidb-job.sql).';
+-- Update in place only a job shaped as this script makes it (one T-SQL step, no proxy); anything
+-- else is deleted and recreated below. Every setting that matters is set again, not inherited.
 IF EXISTS (SELECT 1 FROM msdb.dbo.sysjobs j JOIN msdb.dbo.sysjobsteps s ON s.job_id = j.job_id
-           WHERE j.name = @job AND s.step_id = 1 AND s.step_name = N'Shrink in steps')
+           WHERE j.name = @job AND s.step_id = 1 AND s.step_name = N'Shrink in steps'
+             AND s.subsystem = N'TSQL' AND s.proxy_id IS NULL
+             AND NOT EXISTS (SELECT 1 FROM msdb.dbo.sysjobsteps s2 WHERE s2.job_id = j.job_id AND s2.step_id <> 1))
 BEGIN
-    -- Update in place: works while the job runs (the new command applies from its next start).
-    EXEC msdb.dbo.sp_update_jobstep @job_name = @job, @step_id = 1, @command = @cmd;
-    EXEC msdb.dbo.sp_update_job @job_name = @job, @description = @desc;
+    -- Works while the job runs (the new command applies from its next start).
+    EXEC msdb.dbo.sp_update_jobstep @job_name = @job, @step_id = 1, @command = @cmd, @database_name = @db,
+         @on_success_action = 1, @on_fail_action = 2;
+    EXEC msdb.dbo.sp_update_job @job_name = @job, @description = @desc, @owner_login_name = @owner, @enabled = 1;
     PRINT N'Updated job "' + @job + N'": ' + @db + N' -> ' + CAST(@targetMB AS nvarchar(12)) + N' MB';
     RETURN;
 END;
