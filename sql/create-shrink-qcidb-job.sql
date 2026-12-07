@@ -20,8 +20,8 @@
 
   Stops at the first 07:30 server time after it starts (backup window; a shrink step or rebuild
   already running finishes first) and does nothing if started between 07:30 and 09:30. Runs
-  nightly at 22:00 until the target is reached, then disables itself. Safe to re-run: if the
-  job exists (even while it runs) only its step command is updated. Run as sysadmin.
+  nightly at 22:00 until the target is reached, then disables itself. Safe to re-run: drops and
+  recreates the job (refuses while it is running). Run as sysadmin.
 */
 SET NOCOUNT ON;
 DECLARE @db sysname = N'qcidb', @targetMB int, @maxRebuildGB int = 10;
@@ -121,18 +121,11 @@ SET @cmd = REPLACE(REPLACE(REPLACE(@cmd, N'{target}', CAST(@targetMB AS nvarchar
 DECLARE @owner sysname = SUSER_SNAME(0x01), @desc nvarchar(512) = N'Shrink ' + @db + N' data file to '
     + CAST(@targetMB AS nvarchar(12)) + N' MB, rebuilding tables whose pages block the shrink. '
     + N'Managed by QCI Infrastructure repo (sql/create-shrink-qcidb-job.sql).';
--- Update in place only a job shaped as this script makes it (one T-SQL step, no proxy); anything
--- else is deleted and recreated below. Every setting that matters is set again, not inherited.
-IF EXISTS (SELECT 1 FROM msdb.dbo.sysjobs j JOIN msdb.dbo.sysjobsteps s ON s.job_id = j.job_id
-           WHERE j.name = @job AND s.step_id = 1 AND s.step_name = N'Shrink in steps'
-             AND s.subsystem = N'TSQL' AND s.proxy_id IS NULL
-             AND NOT EXISTS (SELECT 1 FROM msdb.dbo.sysjobsteps s2 WHERE s2.job_id = j.job_id AND s2.step_id <> 1))
+IF EXISTS (SELECT 1 FROM msdb.dbo.sysjobactivity a JOIN msdb.dbo.sysjobs j ON j.job_id = a.job_id
+           WHERE j.name = @job AND a.session_id = (SELECT MAX(session_id) FROM msdb.dbo.syssessions)
+             AND a.start_execution_date IS NOT NULL AND a.stop_execution_date IS NULL)
 BEGIN
-    -- Works while the job runs (the new command applies from its next start).
-    EXEC msdb.dbo.sp_update_jobstep @job_name = @job, @step_id = 1, @command = @cmd, @database_name = @db,
-         @on_success_action = 1, @on_fail_action = 2;
-    EXEC msdb.dbo.sp_update_job @job_name = @job, @description = @desc, @owner_login_name = @owner, @enabled = 1;
-    PRINT N'Updated job "' + @job + N'": ' + @db + N' -> ' + CAST(@targetMB AS nvarchar(12)) + N' MB';
+    RAISERROR(N'Job "%s" is running; stop it first (EXEC msdb.dbo.sp_stop_job N''%s''), then re-run. Nothing changed.', 16, 1, @job, @job);
     RETURN;
 END;
 IF EXISTS (SELECT 1 FROM msdb.dbo.sysjobs WHERE name = @job) EXEC msdb.dbo.sp_delete_job @job_name = @job;
