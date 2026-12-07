@@ -43,9 +43,10 @@ DECLARE c CURSOR LOCAL FAST_FORWARD FOR
         JOIN msdb.dbo.backupmediafamily m
           ON m.physical_device_name COLLATE DATABASE_DEFAULT = (@dir + f.subdirectory) COLLATE DATABASE_DEFAULT
         JOIN msdb.dbo.backupset b ON b.media_set_id = m.media_set_id AND b.database_name = @db AND b.type = ''D''
-        WHERE f.isfile = 1 AND f.subdirectory LIKE N''%.bak''
+                                 AND b.is_copy_only = 0   -- manual copy-only backups are never counted or deleted
+        WHERE f.isfile = 1 AND f.subdirectory LIKE @db + N''[_]backup[_]%.bak''   -- maintenance-plan file names only
         GROUP BY f.subdirectory) x
-    ORDER BY x.fin DESC OFFSET (@keep - 1) ROWS;
+    ORDER BY x.fin DESC, x.subdirectory DESC OFFSET (@keep - 1) ROWS;
 OPEN c; FETCH c INTO @file;
 WHILE @@FETCH_STATUS = 0
 BEGIN
