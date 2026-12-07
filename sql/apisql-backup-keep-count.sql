@@ -7,8 +7,9 @@
   was older than 7 days.
 
   What it does: rewrites the two cleanup steps that run BEFORE the maintenance-plan backup
-  (step 3, Subplan_1) of job "DatabaseBackup.Subplan_1". Each step lists <db>_backup_*.bak in its
-  folder (names sort by date), keeps the newest (@keep - 1) and deletes the rest one file at a time
+  (step 3, Subplan_1) of job "DatabaseBackup.Subplan_1". Each step lists the .bak files in its
+  folder that msdb records as completed full backups of <db>, keeps the newest (@keep - 1) by
+  backup finish time and deletes the rest one file at a time
   with xp_delete_file (runs as the SQL Server service, which owns the files). After the backup
   succeeds the folder holds @keep backups. If the backup fails, @keep - 1 remain, and the next run
   deletes nothing more until a new backup exists (it only ever keeps the newest @keep - 1).
@@ -32,10 +33,19 @@ DECLARE @db sysname = N''{db}'', @dir nvarchar(260) = N''{dir}'', @keep int = {k
 DECLARE @f TABLE (subdirectory nvarchar(512), depth int, isfile int);
 INSERT @f EXEC master.sys.xp_dirtree @dir, 1, 1;
 DECLARE @file nvarchar(512), @path nvarchar(800), @n int = 0;
+IF @keep < 2 BEGIN PRINT N''@keep must be at least 2; nothing deleted.''; RETURN; END;
+-- Candidates: only files on disk that msdb records as completed FULL backups of @db, newest first.
+-- Anything else in the folder (partial or foreign files) is never deleted.
 DECLARE c CURSOR LOCAL FAST_FORWARD FOR
-    SELECT subdirectory FROM @f
-    WHERE isfile = 1 AND subdirectory LIKE @db + N''[_]backup[_]%.bak''
-    ORDER BY subdirectory DESC OFFSET (@keep - 1) ROWS;
+    SELECT x.subdirectory FROM (
+        SELECT f.subdirectory, MAX(b.backup_finish_date) AS fin
+        FROM @f f
+        JOIN msdb.dbo.backupmediafamily m
+          ON m.physical_device_name COLLATE DATABASE_DEFAULT = (@dir + f.subdirectory) COLLATE DATABASE_DEFAULT
+        JOIN msdb.dbo.backupset b ON b.media_set_id = m.media_set_id AND b.database_name = @db AND b.type = ''D''
+        WHERE f.isfile = 1 AND f.subdirectory LIKE N''%.bak''
+        GROUP BY f.subdirectory) x
+    ORDER BY x.fin DESC OFFSET (@keep - 1) ROWS;
 OPEN c; FETCH c INTO @file;
 WHILE @@FETCH_STATUS = 0
 BEGIN
