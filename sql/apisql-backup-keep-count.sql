@@ -64,7 +64,7 @@ WHILE @i <= (SELECT MAX(id) FROM @targets)
 BEGIN
     SELECT @db = db, @dir = dir, @keep = keep FROM @targets WHERE id = @i;
     SET @sid = (SELECT step_id FROM msdb.dbo.sysjobsteps WHERE job_id = @jobId AND subsystem = N'TSQL'
-                AND step_name LIKE N'Delete ' + @db + N' backups %');
+                AND step_name LIKE N'Delete ' + @db + N' backups[ ,]%');
     IF @sid IS NULL
     BEGIN
         ROLLBACK;
