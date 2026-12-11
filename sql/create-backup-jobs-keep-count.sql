@@ -5,7 +5,8 @@
     1. Full backup of <db> to <dir><db>_yyyyMMdd_HHmmss.bak (COMPRESSION, CHECKSUM), then
        RESTORE VERIFYONLY. If this fails, the job stops and nothing is deleted. Targets with a
        `certThumb` are also encrypted (AES_256) with the master certificate of that thumbprint,
-       which must have its private key and not be expired; otherwise that job is not created.
+       whose private key must be protected by the master or service key, and which must not be
+       expired; otherwise that job is not created.
     2. Keeps the newest @keepCount full backups of <db> in <dir> and deletes the rest. Only
        files named <db>_yyyyMMdd_HHmmss.bak that msdb history ALSO records as (non copy-only)
        full backups of <db> are counted or deleted, newest by backup_finish_date; any other
@@ -99,14 +100,16 @@ BEGIN
     IF @thumb IS NOT NULL
     BEGIN
         SELECT @cert = c.name FROM master.sys.certificates c
-        WHERE c.thumbprint = @thumb AND c.pvt_key_encryption_type <> 'NA' AND c.expiry_date > GETDATE();
+        WHERE c.thumbprint = @thumb
+          AND c.pvt_key_encryption_type IN ('MK', 'SK')  -- private key BACKUP can open (not password-only or none)
+          AND c.expiry_date > GETUTCDATE();
         SET @enc = N', ENCRYPTION (ALGORITHM = AES_256, SERVER CERTIFICATE = ' + QUOTENAME(@cert) + N')';  -- NULL if no cert
     END;
 
     IF DB_ID(@db) IS NULL
         RAISERROR(N'Database %s not found on this server; job not created.', 16, 1, @db);
     ELSE IF @thumb IS NOT NULL AND (@cert IS NULL OR @enc IS NULL)
-        RAISERROR(N'Backup certificate for %s not found in master (or no private key, or expired); job not created.', 16, 1, @db);
+        RAISERROR(N'Backup certificate for %s not found in master (or its private key is not usable by BACKUP, or it expired); job not created.', 16, 1, @db);
     ELSE
     BEGIN
         EXEC master.sys.xp_create_subdir @dir;
