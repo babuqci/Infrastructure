@@ -45,7 +45,7 @@ servers = ["GRQCIAPP01", "LammesAppServer", "NEOAppServer", "QCI-PORTAL-PROD", "
 [[services]]               # daily hotfix.py update (git sync, IIS copy, SQL scripts) on the app servers
 name = "hotfix"
 type = "windows-task"      # a Windows scheduled task that writes a log
-servers = ["qcidemoapp", "NewDevelopApp", "qcihotfixapp", "missionm"]
+servers = ["NewDevelopApp", "qcihotfixapp", "missionm"]  # not installed on qcidemoapp
 max_age_hours = 26
 timeout_minutes = 10
 task = 'hotfix\.py'        # regex on the task's action command lines
