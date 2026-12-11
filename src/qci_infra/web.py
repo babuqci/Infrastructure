@@ -215,6 +215,27 @@ def create_app(cfg: Config, wcfg: WebConfig, db_factory=None, client_secret: str
             return sorted(rows, key=lambda r: (r["days_left"] is None, r["days_left"] or 0, r["server"] or ""))
         return page(request, "certs.html", certs=with_db(load))
 
+    @app.get("/services")
+    def service_status(request: Request):
+        current_user(request)
+        since = (date.today() - timedelta(days=13)).isoformat()
+
+        def load(db):
+            try:
+                latest = db.query("select * from service_status order by service, server")
+                runs = db.query("select service, server, run_start, status, summary from service_runs "
+                                "where run_start >= ? order by run_start", (since,))
+            except Exception:  # tables appear once service monitoring has run
+                return {"latest": [], "days": [], "grid": {}}
+            days = [(date.today() - timedelta(days=i)).isoformat() for i in range(13, -1, -1)]
+            grid = defaultdict(dict)  # (service, server) -> day -> newest run of that day
+            for r in runs:
+                grid[(r["service"], r["server"])][r["run_start"][:10]] = r
+            for r in latest:
+                grid.setdefault((r["service"], r["server"]), {})
+            return {"latest": latest, "days": days, "grid": dict(sorted(grid.items()))}
+        return page(request, "services.html", **with_db(load))
+
     return app
 
 

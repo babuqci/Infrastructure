@@ -1,0 +1,15 @@
+{% extends "base.html" %}{% block body %}
+{% set cls = {'ok': 'ok', 'failed': 'bad', 'missing': 'bad', 'error': 'warn', 'stale': 'warn', 'running': 'muted'} %}
+<h1>Services</h1>
+{% if latest %}<div class="wrap"><table><tr><th>Service</th><th>Server</th><th>Status</th><th>Newest run (UTC)</th>
+<th>Summary</th><th>Checked</th></tr>
+{% for r in latest %}<tr><td>{{ r.service }}</td><td>{{ r.server }}</td><td class="{{ cls.get(r.status, '') }}">{{ r.status }}</td>
+<td>{{ (r.run_start or '')[:16] | replace('T', ' ') }}{% if r.run_end %} – {{ r.run_end[11:16] }}{% endif %}</td>
+<td style="white-space:normal" title="{{ r.detail or '' }}">{{ r.summary }}</td><td class="muted">{{ (r.updated_at or '')[:16] | replace('T', ' ') }}</td></tr>{% endfor %}
+</table></div>
+<h2>Last 14 days</h2>
+<div class="wrap"><table><tr><th>Service / server</th>{% for d in days %}<th>{{ d[5:] }}</th>{% endfor %}</tr>
+{% for (svc, srv), byday in grid.items() %}<tr><td>{{ svc }} / {{ srv }}</td>
+{% for d in days %}{% set r = byday.get(d) %}<td class="{{ cls.get(r.status, '') if r else 'muted' }}" title="{{ r.summary if r else 'no run' }}">{{ r.status if r else '·' }}</td>{% endfor %}</tr>{% endfor %}
+</table></div>{% else %}<p class="muted">No service data yet; the service check fills it.</p>{% endif %}
+{% endblock %}

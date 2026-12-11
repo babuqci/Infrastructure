@@ -23,6 +23,6 @@ a.btn{display:inline-block;padding:8px 14px;border-radius:6px;background:var(--a
 {% set p = request.url.path %}
 <a href="/" class="{{ 'on' if p == '/' }}">Overview</a><a href="/vms" class="{{ 'on' if p == '/vms' }}">VMs</a>
 <a href="/alerts" class="{{ 'on' if p == '/alerts' }}">Alerts</a><a href="/cost" class="{{ 'on' if p == '/cost' }}">Cost</a>
-<a href="/sql" class="{{ 'on' if p == '/sql' }}">SQL Server</a><a href="/certs" class="{{ 'on' if p == '/certs' }}">Certificates</a>
+<a href="/sql" class="{{ 'on' if p == '/sql' }}">SQL Server</a><a href="/certs" class="{{ 'on' if p == '/certs' }}">Certificates</a><a href="/services" class="{{ 'on' if p == '/services' }}">Services</a>
 <span class="me">{{ user.email }} · <a href="/logout">Sign out</a></span></header>{% endif %}
 <main>{% block body %}{% endblock %}</main></body></html>

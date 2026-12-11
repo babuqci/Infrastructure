@@ -1,4 +1,4 @@
-"""State store: alerts, cost history, VM snapshot, job runs.
+"""State store: alerts, cost history, VM snapshot, job runs, service status and run history.
 
 Backed by SQL Server (QCIInfrastructure on apisql) in production, SQLite for tests
 and as a fallback when SQL Server is unreachable. SQL is written once with `?`
@@ -27,6 +27,12 @@ create table if not exists sql_health (
 create table if not exists certs (
   id text primary key, sub text, server text, names text, source text, issuer text, not_after text,
   days_left real, thumbprint text, renewal text, status text, detail text, updated_at text);
+create table if not exists service_status (
+  id text primary key, service text, server text, sub text, status text, run_start text, run_end text,
+  summary text, detail text, updated_at text);
+create table if not exists service_runs (
+  id text primary key, service text, server text, run_start text, run_end text, status text,
+  summary text, detail text, seen_at text);
 """
 
 MSSQL_SCHEMA = [
@@ -51,6 +57,14 @@ MSSQL_SCHEMA = [
       id nvarchar(400) not null primary key, sub nvarchar(64), server nvarchar(100), names nvarchar(1000),
       source nvarchar(400), issuer nvarchar(200), not_after nvarchar(32), days_left float, thumbprint nvarchar(64),
       renewal nvarchar(1000), status nvarchar(20), detail nvarchar(2000), updated_at nvarchar(32))""",
+    """if object_id('dbo.service_status') is null create table dbo.service_status (
+      id nvarchar(250) not null primary key, service nvarchar(100), server nvarchar(100), sub nvarchar(64),
+      status nvarchar(20), run_start nvarchar(32), run_end nvarchar(32), summary nvarchar(2000),
+      detail nvarchar(2000), updated_at nvarchar(32))""",
+    """if object_id('dbo.service_runs') is null create table dbo.service_runs (
+      id nvarchar(300) not null primary key, service nvarchar(100), server nvarchar(100), run_start nvarchar(32),
+      run_end nvarchar(32), status nvarchar(20), summary nvarchar(2000), detail nvarchar(2000),
+      seen_at nvarchar(32))""",
 ]
 
 
@@ -174,6 +188,19 @@ def save_certs(db: Db, rows: list[dict], now: str):
     db.execute("delete from certs")
     for r in rows:
         _upsert(db, "certs", {"id": r["id"]}, {**{k: v for k, v in r.items() if k != "id"}, "updated_at": now})
+
+
+def save_service_status(db: Db, rows: list[dict], now: str):
+    """Replace the latest-status snapshot of service-check. rows: service_status columns (id = service|server)."""
+    db.execute("delete from service_status")
+    for r in rows:
+        _upsert(db, "service_status", {"id": r["id"]}, {**{k: v for k, v in r.items() if k != "id"},
+                                                        "updated_at": now})
+
+
+def save_service_run(db: Db, row: dict, now: str):
+    """Keep the history: one row per run (id = service|server|run_start), updated while it is seen."""
+    _upsert(db, "service_runs", {"id": row["id"]}, {**{k: v for k, v in row.items() if k != "id"}, "seen_at": now})
 
 
 def record_run(db: Db, job: str, started_at: str, finished_at: str, ok: bool, message: str = ""):

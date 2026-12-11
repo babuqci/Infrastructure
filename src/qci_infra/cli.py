@@ -1,5 +1,5 @@
 """Entry point: `qci-infra check` (every 5 min), `qci-infra sql-check` (hourly), `qci-infra cert-check`
-(daily), `qci-infra daily` (cost + digest), `qci-infra test-email`."""
+(daily), `qci-infra service-check` (hourly), `qci-infra daily` (cost + digest), `qci-infra test-email`."""
 
 import argparse
 import calendar
@@ -12,13 +12,13 @@ from pathlib import Path
 
 import httpx
 
-from . import azure, notify, tls
+from . import azure, notify, services, tls
 from .config import Config, load_config
 from .rules import (CERT_KINDS, CPU, MEM, METRIC_KINDS, SQL_SOURCES, STOPPED_POWER, VM_KINDS, Finding,
                     cost_findings, days_left, served_findings, server_cert_findings, sql_findings,
                     sql_judged_kinds, vm_findings)
 from .store import (Db, connect_mssql, connect_sqlite, open_alerts, reconcile, record_run, save_certs,
-                    save_cost, save_sql_health, save_vms)
+                    save_cost, save_service_run, save_service_status, save_sql_health, save_vms)
 
 SQL_SCRIPT = Path(__file__).with_name("sql_health.ps1")
 
@@ -512,6 +512,111 @@ def cert_check(cfg: Config, dry_run: bool):
     db.commit()
 
 
+def probe_service(sub: str, vm: dict, svc) -> tuple[dict | None, str | None]:
+    """(probe output, None) or (None, error text). Never raises. One retry when another
+    Run Command (e.g. sql-check) is executing on the VM."""
+    run = azure.run_powershell if services.TYPES[svc.type].os == "Windows" else azure.run_shell
+    for attempt in range(2):
+        try:
+            out, err = services.probe(run, sub, vm, svc)
+            try:
+                return parse_probe(out), None
+            except ValueError as e:
+                return None, f"unparseable probe output ({e}); stderr: {' '.join(err.split())[:200]}"
+        except azure.RunCommandBusy as e:
+            if attempt:
+                return None, f"another Run Command is executing on the VM, retry next run ({e})"
+            time.sleep(BUSY_RETRY_SECONDS)
+        except Exception as e:
+            return None, str(e)
+
+
+def service_check(cfg: Config, dry_run: bool):
+    """Hourly: probe every [[services]] entry on its servers (Run Command, read-only), judge whether
+    its newest run succeeded, alert via reconcile; keep the latest status and the per-run history."""
+    started, now = now_iso(), datetime.now(timezone.utc)
+    arm, db = azure.Arm(), open_db(cfg, dry_run)
+    first_sub = cfg.subscriptions[0].id
+    findings, scope, rows, vms, discovered, bad = [], set(), [], {}, True, []
+    for s in cfg.subscriptions:
+        scope.add(("service-collector", s.id, "discovery"))
+        try:
+            for v in azure.list_vms(arm, s.id):
+                vms.setdefault(v["name"].lower(), (s, v))
+        except Exception as e:
+            discovered = False
+            findings.append(Finding("service-collector", s.id, "discovery", f"{s.name}: VM discovery failed: {e}"))
+            log(f"{s.name}: VM discovery FAILED {e}")
+
+    def row(svc, server, sub, status, summary, st=None):
+        return {"id": f"{svc.name}|{server}", "service": svc.name, "server": server, "sub": sub, "status": status,
+                "run_start": st and st.run_start, "run_end": st and st.run_end, "summary": summary[:2000],
+                "detail": (st.detail if st else "") or None}
+
+    by_vm: dict[str, list] = {}  # services of one VM run one after another (one Run Command per VM)
+    for svc in cfg.services:
+        if err := services.config_error(svc):
+            bad.append(err)
+            continue
+        for server in svc.servers:
+            s, v = vms.get(server.lower(), (None, None))
+            if not v:
+                if discovered:
+                    bad.append(f"[[services]] {svc.name}: server {server} not found in any subscription")
+                rows.append(row(svc, server, first_sub, "error", "not probed: VM not found"))
+            elif v.get("power") != "PowerState/running":  # vm-down is check's job; hold this VM's alerts
+                rows.append(row(svc, server, s.id, "error", f"not probed: VM {v.get('power') or 'power state unknown'}"))
+            else:
+                by_vm.setdefault(v["name"], []).append((svc, server, s, v))
+    scope.add(("service-collector", first_sub, "config"))
+    if bad:
+        findings.append(Finding("service-collector", first_sub, "config", "; ".join(bad)[:1000]))
+
+    groups = list(by_vm.values())
+    with ThreadPoolExecutor(max_workers=max(1, len(groups))) as ex:
+        results = list(ex.map(lambda g: [probe_service(s.id, v, svc) for svc, _, s, v in g], groups))
+
+    for group, res in zip(groups, results):
+        for (svc, server, s, v), (p, err) in zip(group, res):
+            name = f"{svc.name}/{server}"
+            scope.add(("service-collector", s.id, name))
+            if err:
+                findings.append(Finding("service-collector", s.id, name, f"{svc.name} on {server}: check failed: {err[:300]}"))
+                rows.append(row(svc, server, s.id, "error", f"check failed: {err}"))
+                log(f"{name}: FAILED {err}")
+                continue
+            st = services.TYPES[svc.type].judge(svc, p, now)
+            findings += [Finding(k, s.id, name, f"{svc.name} on {server}: {t}") for k, t in st.problems]
+            if p.get("gaps"):  # a read failed: report and open, but resolve nothing for this server
+                findings.append(Finding("service-collector", s.id, name,
+                                        f"{svc.name} on {server}: check incomplete: {'; '.join(p['gaps'])[:300]}"))
+            elif st.status != "running":
+                scope |= {(k, s.id, name) for k in services.SERVICE_KINDS}
+            rows.append(row(svc, server, s.id, st.status, st.summary, st))
+            if st.run_start:
+                save_service_run(db, {"id": f"{svc.name}|{server}|{st.run_start}", "service": svc.name, "server": server,
+                                      "run_start": st.run_start, "run_end": st.run_end, "status": st.status,
+                                      "summary": st.summary[:2000], "detail": st.detail or None}, now_iso())
+            log(f"{name}: {st.status} {st.summary[:300]}")
+    if discovered and not bad:  # services or servers dropped from the config: their alerts may resolve
+        configured = {f"{svc.name}/{srv}".lower() for svc in cfg.services for srv in svc.servers}
+        scope |= {tuple(r["alert_key"].split(":", 2)) for r in open_alerts(db)
+                  if r["kind"].startswith("service-") and r["alert_key"].split(":", 2)[2].lower() not in configured}
+
+    save_service_status(db, rows, now_iso())
+    opened, resolved = reconcile(db, findings, scope, now_iso())
+    probed = sum(len(g) for g in groups)
+    log(f"service-check: {probed}/{len(rows)} checks probed, findings={len(findings)} "
+        f"opened={len(opened)} resolved={len(resolved)}")
+    if opened or resolved:
+        notify.send(cfg.email, *notify.alert_email(opened, resolved, {s.id: s.name for s in cfg.subscriptions}),
+                    dry_run=dry_run)
+    record_run(db, "service-check", started, now_iso(), ok=not any(f.kind == "service-collector" for f in findings),
+               message=f"probed={probed}/{len(rows)} findings={len(findings)} "
+                       f"opened={len(opened)} resolved={len(resolved)}")
+    db.commit()
+
+
 def daily(cfg: Config, dry_run: bool):
     started = now_iso()
     arm, db = azure.Arm(), open_db(cfg, dry_run)
@@ -560,7 +665,7 @@ def daily(cfg: Config, dry_run: bool):
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog="qci-infra")
-    p.add_argument("command", choices=["check", "sql-check", "cert-check", "daily", "test-email"])
+    p.add_argument("command", choices=["check", "sql-check", "cert-check", "service-check", "daily", "test-email"])
     p.add_argument("--config", help="path to config.toml")
     p.add_argument("--dry-run", action="store_true", help="print emails instead of sending")
     a = p.parse_args(argv)
@@ -571,6 +676,8 @@ def main(argv=None):
         sql_check(cfg, a.dry_run)
     elif a.command == "cert-check":
         cert_check(cfg, a.dry_run)
+    elif a.command == "service-check":
+        service_check(cfg, a.dry_run)
     elif a.command == "daily":
         daily(cfg, a.dry_run)
     else:

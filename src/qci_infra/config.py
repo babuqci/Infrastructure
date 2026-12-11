@@ -42,6 +42,24 @@ class Certs:
 
 
 @dataclass(frozen=True)
+class Service:
+    """One `[[services]]` entry of `service-check`: a job that must succeed on each of `servers`.
+    `type` picks how it is probed and judged (services.TYPES); `settings` holds that type's keys."""
+    name: str
+    type: str
+    servers: tuple[str, ...]
+    max_age_hours: float = 26  # alert when the newest run started longer ago than this
+    timeout_minutes: float = 10  # per-VM Run Command limit
+    settings: dict = field(default_factory=dict, hash=False, compare=False)
+
+
+def load_service(raw: dict) -> Service:
+    common = {"name", "type", "servers", "max_age_hours", "timeout_minutes"}
+    return Service(**{k: tuple(v) if k == "servers" else v for k, v in raw.items() if k in common},
+                   settings={k: v for k, v in raw.items() if k not in common})
+
+
+@dataclass(frozen=True)
 class Email:
     to: str
     sender: str
@@ -64,6 +82,7 @@ class Config:
     thresholds: Thresholds = field(default_factory=Thresholds)
     sql: Sql = field(default_factory=Sql)
     certs: Certs = field(default_factory=Certs)
+    services: tuple[Service, ...] = ()
     database: Database | None = None  # SQL Server; `db` (SQLite) is the fallback
     db: str = "~/.local/share/qci-infra/state.db"
     heartbeat_url: str = ""
@@ -80,6 +99,7 @@ def load_config(path: str | None = None) -> Config:
         thresholds=Thresholds(**raw.get("thresholds", {})),
         sql=Sql(**raw.get("sql", {})),
         certs=Certs(**{k: tuple(v) if isinstance(v, list) else v for k, v in raw.get("certs", {}).items()}),
+        services=tuple(load_service(s) for s in raw.get("services", [])),
         database=Database(**raw["database"]) if "database" in raw else None,
         **{k: svc[k] for k in ("db", "heartbeat_url", "ignore_tag") if k in svc},
     )

@@ -39,8 +39,30 @@ servers = ["GRQCIAPP01", "LammesAppServer", "NEOAppServer", "QCI-PORTAL-PROD", "
            "QCIDevAppServer", "QCIFinApp", "QCIPlayer",
            "ChatalyticsProxy", "CustomerChatalyticsServer", "QCIWebHook"]
 
+# qci-infra service-check (hourly at :40): jobs that must succeed on our servers. One [[services]]
+# entry per job; `type` says how it is checked (see src/qci_infra/services.py TYPES). Alerts:
+# service-failed (newest run failed), service-stale (no run within max_age_hours / task missing).
+[[services]]               # daily hotfix.py update (git sync, IIS copy, SQL scripts) on the app servers
+name = "hotfix"
+type = "windows-task"      # a Windows scheduled task that writes a log
+servers = ["qcidemoapp", "NewDevelopApp", "qcihotfixapp", "missionm"]
+max_age_hours = 26
+timeout_minutes = 10
+task = 'hotfix\.py'        # regex on the task's action command lines
+task_exclude = '\s-u\s+1\b' # the 15-minute UI-only update (`hotfix.py -u 1`) is not the daily run
+logs = ['C:\scripts\etl\logs\hotfix.log*', 'E:\scripts\etl\logs\hotfix.log*', 'F:\scripts\etl\logs\hotfix.log*']
+max_files = 3              # newest log files read (the log rotates daily to hotfix.log.YYYY-MM-DD)
+# .NET regex for one log line: `run` groups the lines of one run (the pid), `ts` its time (server local)
+line = '^pid=(?<run>\d+):(?<ts>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),\d+:(?<level>[A-Z]+):(?<msg>.*)$'
+ts_format = 'yyyy-MM-dd HH:mm:ss'
+# The patterns below match `LEVEL:message`.
+run_match = 'SQL installation|Executing file'   # a run of the daily update (UI-only runs never match)
+done = 'Script completed'                       # the run finished
+fail = ['^(ERROR|CRITICAL):', 'completed with [1-9]\d* failed', 'Traceback \(most recent']
+report = ['SQL installation completed', '^INFO:\s{2}\S.*\.sql$']  # shown as detail (failed script list)
+
 [service]
-db = "~/.local/share/qci-infra/state.db"
+db ="~/.local/share/qci-infra/state.db"
 heartbeat_url = ""         # optional, e.g. a healthchecks.io ping URL
 ignore_tag = "qci-monitor" # tag a VM qci-monitor=off to skip it
 
