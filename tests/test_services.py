@@ -134,3 +134,25 @@ def test_service_check_alerts_resolves_and_holds(monkeypatch):
     # the missing server is dropped from the config: config alert resolves
     cli.service_check(replace(cfg, services=(replace(svc, servers=("app1", "app2", "app3", "app4")),)), dry_run=False)
     assert "service-collector:S:config" not in {r["alert_key"] for r in open_alerts(db)}
+
+
+def test_running_run_keeps_earlier_failure_open(monkeypatch):
+    from qci_infra import azure, cli
+    from qci_infra.store import connect_sqlite, open_alerts
+
+    db = connect_sqlite(":memory:")
+    cfg = Config(subscriptions=[Subscription("S", "QCI")], email=Email("to@x", "from@x", "k"),
+                 services=(replace(HOTFIX, servers=("app1",)),))
+    probe = {"tasks": [TASK], "run": run(fail=["ERROR:boom"]), "gaps": []}
+    monkeypatch.setattr(cli, "open_db", lambda cfg, dry_run: db)
+    monkeypatch.setattr(cli, "datetime", type("D", (), {"now": staticmethod(lambda tz=None: NOW)}))
+    monkeypatch.setattr(azure, "Arm", lambda: None)
+    monkeypatch.setattr(azure, "list_vms", lambda arm, sub: [{"id": "/vm/app1", "name": "app1", "resourceGroup": "RG",
+                                                              "power": "PowerState/running"}])
+    monkeypatch.setattr(azure, "run_powershell", lambda *a: (json.dumps(probe), ""))
+    monkeypatch.setattr(cli.notify, "send", lambda *a, **k: None)
+    cli.service_check(cfg, dry_run=False)
+    # next probe: a new run hung for two days (still running) -> stale opens, the failure stays open
+    probe.update(tasks=[{**TASK, "s": "Running"}], run=run(done=False, start="2026-12-09T10:05:00Z"))
+    cli.service_check(cfg, dry_run=False)
+    assert {r["alert_key"] for r in open_alerts(db)} == {"service-failed:S:hotfix/app1", "service-stale:S:hotfix/app1"}

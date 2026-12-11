@@ -597,8 +597,10 @@ def service_check(cfg: Config, dry_run: bool):
             if p.get("gaps"):  # a read failed: report and open, but resolve nothing for this server
                 findings.append(Finding("service-collector", s.id, name,
                                         f"{svc.name} on {server}: check incomplete: {'; '.join(p['gaps'])[:300]}"))
-            elif st.status != "running" or st.problems:
+            elif st.status != "running":
                 scope |= {(k, s.id, name) for k in services.SERVICE_KINDS}
+            else:  # still running: only the hung-run check is judged; an earlier failure stays open
+                scope.add(("service-stale", s.id, name))
             rows.append(row(svc, server, s.id, st.status, st.summary, st))
             if st.run_start:
                 save_service_run(db, {"id": f"{svc.name}|{server}|{st.run_start}", "service": svc.name, "server": server,
