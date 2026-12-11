@@ -51,6 +51,8 @@ def test_task_script_prepends_settings_with_defaults():
     ({"tasks": [TASK], "run": run(done=False, last=["ERROR:pyodbc.ProgrammingError: no proc", "ERROR:"])},
      "failed", ["service-failed"], "did not finish (last line: pyodbc.ProgrammingError: no proc)"),
     ({"tasks": [{**TASK, "s": "Running"}], "run": run(done=False)}, "running", [], "still running"),
+    ({"tasks": [{**TASK, "s": "Running"}], "run": run(done=False, start="2026-12-09T10:05:00Z")}, "running",
+     ["service-stale"], "still running"),
     ({"tasks": [{**TASK, "r": 1}], "run": run()}, "failed", ["service-failed"], "returned 0x1"),
     ({"tasks": [{**TASK, "s": "Disabled"}], "run": run()}, "failed", ["service-failed"], "is disabled"),
     ({"tasks": [TASK], "run": run(start="2026-12-09T10:05:00Z")}, "stale", ["service-stale"], "50 h ago"),
@@ -86,13 +88,13 @@ def test_service_check_alerts_resolves_and_holds(monkeypatch):
     from qci_infra.store import connect_sqlite, open_alerts
 
     db = connect_sqlite(":memory:")
-    svc = replace(HOTFIX, servers=("app1", "app2", "app3", "gone"))
+    svc = replace(HOTFIX, servers=("app1", "app2", "app3", "app4", "gone"))
     cfg = Config(subscriptions=[Subscription("S", "QCI Internal")], email=Email("to@x", "from@x", "k"),
                  services=(svc,))
-    vms = [{"id": f"/vm/{n}", "name": n, "resourceGroup": "RG", "power": "PowerState/running"} for n in ("app1", "app2")]
+    vms = [{"id": f"/vm/{n}", "name": n, "resourceGroup": "RG", "power": "PowerState/running"} for n in ("app1", "app2", "app4")]
     vms.append({"id": "/vm/app3", "name": "app3", "resourceGroup": "RG", "power": "PowerState/deallocated"})
     probes = {"app1": {"tasks": [TASK], "run": run(fail=["INFO:completed with 2 failed scripts"]), "gaps": []},
-              "app2": {"tasks": [], "run": None, "gaps": []}}
+              "app2": {"tasks": [], "run": None, "gaps": []}, "app4": {"tasks": [TASK], "run": {"done": True}}}
     sent = []
 
     def fake_run(sub, rg, vm, path, timeout):
@@ -109,7 +111,8 @@ def test_service_check_alerts_resolves_and_holds(monkeypatch):
 
     cli.service_check(cfg, dry_run=False)
     keys = {r["alert_key"] for r in open_alerts(db)}
-    assert keys == {"service-failed:S:hotfix/app1", "service-stale:S:hotfix/app2", "service-collector:S:config"}
+    assert keys == {"service-failed:S:hotfix/app1", "service-stale:S:hotfix/app2", "service-collector:S:config",
+                    "service-collector:S:hotfix/app4"}  # malformed probe of app4 alerts, others still judged
     rows = {r["server"]: r for r in db.query("select * from service_status")}
     assert rows["app1"]["status"] == "failed" and "2 failed scripts" in rows["app1"]["summary"]
     assert rows["app2"]["status"] == "missing" and rows["app3"]["status"] == "error"
@@ -124,9 +127,10 @@ def test_service_check_alerts_resolves_and_holds(monkeypatch):
     probes["app3"] = {"tasks": [TASK], "run": run(), "gaps": []}
     cli.service_check(cfg, dry_run=False)
     keys = {r["alert_key"] for r in open_alerts(db)}
-    assert keys == {"service-stale:S:hotfix/app2", "service-collector:S:hotfix/app2", "service-collector:S:config"}
+    assert keys == {"service-stale:S:hotfix/app2", "service-collector:S:hotfix/app2", "service-collector:S:config",
+                    "service-collector:S:hotfix/app4"}
     assert db.query("select status from service_runs where id = 'hotfix|app1|2026-12-11T10:05:00Z'")[0]["status"] == "ok"
 
     # the missing server is dropped from the config: config alert resolves
-    cli.service_check(replace(cfg, services=(replace(svc, servers=("app1", "app2", "app3")),)), dry_run=False)
+    cli.service_check(replace(cfg, services=(replace(svc, servers=("app1", "app2", "app3", "app4")),)), dry_run=False)
     assert "service-collector:S:config" not in {r["alert_key"] for r in open_alerts(db)}

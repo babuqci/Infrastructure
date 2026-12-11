@@ -585,12 +585,19 @@ def service_check(cfg: Config, dry_run: bool):
                 rows.append(row(svc, server, s.id, "error", f"check failed: {err}"))
                 log(f"{name}: FAILED {err}")
                 continue
-            st = services.TYPES[svc.type].judge(svc, p, now)
+            try:
+                st = services.TYPES[svc.type].judge(svc, p, now)
+            except Exception as e:  # malformed probe output: report this one, keep checking the rest
+                findings.append(Finding("service-collector", s.id, name,
+                                        f"{svc.name} on {server}: unexpected probe output: {e!r}"[:400]))
+                rows.append(row(svc, server, s.id, "error", f"unexpected probe output: {e!r}"))
+                log(f"{name}: FAILED judging probe output: {e!r}")
+                continue
             findings += [Finding(k, s.id, name, f"{svc.name} on {server}: {t}") for k, t in st.problems]
             if p.get("gaps"):  # a read failed: report and open, but resolve nothing for this server
                 findings.append(Finding("service-collector", s.id, name,
                                         f"{svc.name} on {server}: check incomplete: {'; '.join(p['gaps'])[:300]}"))
-            elif st.status != "running":
+            elif st.status != "running" or st.problems:
                 scope |= {(k, s.id, name) for k in services.SERVICE_KINDS}
             rows.append(row(svc, server, s.id, st.status, st.summary, st))
             if st.run_start:

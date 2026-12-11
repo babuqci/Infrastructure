@@ -71,7 +71,11 @@ def judge_task(svc: Service, p: dict, now: datetime) -> Status:
 
     running = any(t.get("s") == "Running" for t in tasks)
     if run and running and not run["done"]:
-        return Status("running", f"run started {run['start'][:16]}Z is still running", detail=detail, **span)
+        age = (now - _ts(run["start"])).total_seconds() / 3600
+        hung = (("service-stale", f"run started {age:.0f} h ago ({run['start'][:16]}Z) is still running"),) \
+            if age > svc.max_age_hours else ()
+        return Status("running", f"run started {run['start'][:16]}Z is still running", detail=detail,
+                      problems=hung, **span)
 
     failed = []
     for t in tasks:
