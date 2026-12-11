@@ -3,7 +3,10 @@
 
   Each job, daily:
     1. Full backup of <db> to <dir><db>_yyyyMMdd_HHmmss.bak (COMPRESSION, CHECKSUM), then
-       RESTORE VERIFYONLY. If this fails, the job stops and nothing is deleted.
+       RESTORE VERIFYONLY. If this fails, the job stops and nothing is deleted. Targets marked
+       `encrypt` are also encrypted (AES_256) with the server certificate that encrypted the
+       newest earlier full backup of <db> (looked up when this script runs; no such backup or
+       certificate = that job is not created).
     2. Keeps the newest @keepCount full backups of <db> in <dir> and deletes the rest. Only
        files named <db>_yyyyMMdd_HHmmss.bak that msdb history ALSO records as (non copy-only)
        full backups of <db> are counted or deleted, newest by backup_finish_date; any other
@@ -12,12 +15,12 @@
        Server service (xp_delete_file), which owns the .bak files it wrote.
 
   Targets are chosen by @@SERVERNAME: GRQCISQL01 (QCIDB, QCIDB_BETGRW), LammesSQLServer
-  (qcidb) and LammesPlayerSQL (QCIDBDMZ), all on K:. Add a branch below to use it on another server.
+  (qcidb), LammesPlayerSQL (QCIDBDMZ) and QCILegalSQL (QCIDB, encrypted), all on K:. Add a branch below to use it on another server.
   Safe to re-run: it drops and recreates the jobs. Run as sysadmin.
 */
 SET NOCOUNT ON;
 DECLARE @keepCount int = 5;
-DECLARE @targets TABLE (id int IDENTITY, db sysname, dir nvarchar(260), runAt int);  -- dir: trailing \, runAt: HHMMSS server time
+DECLARE @targets TABLE (id int IDENTITY, db sysname, dir nvarchar(260), runAt int, encrypt bit NOT NULL DEFAULT 0);  -- dir: trailing \, runAt: HHMMSS server time
 IF @@SERVERNAME = N'GRQCISQL01'
     INSERT @targets (db, dir, runAt) VALUES
         (N'QCIDB',        N'K:\MSSQL\Backup\QCIDB\',        10000),  -- 01:00
@@ -28,6 +31,10 @@ ELSE IF @@SERVERNAME = N'LammesSQLServer'
 ELSE IF @@SERVERNAME = N'LammesPlayerSQL'
     INSERT @targets (db, dir, runAt) VALUES
         (N'QCIDBDMZ', N'K:\MSSQL\Backup\QCIDBDMZ\', 13000);  -- 01:30
+ELSE IF @@SERVERNAME = N'QCILegalSQL'
+    -- TDE database whose weekly backups (K:\MSSQL\QCIDB_weekly, Sundays 11:00) are encrypted: encrypt these too.
+    INSERT @targets (db, dir, runAt, encrypt) VALUES
+        (N'QCIDB', N'K:\MSSQL\Backup\QCIDB\', 90000, 1);  -- 09:00 UTC = 01:00 Pacific
 IF NOT EXISTS (SELECT 1 FROM @targets)
 BEGIN
     RAISERROR(N'No backup targets defined for server %s; nothing created.', 16, 1, @@SERVERNAME);
@@ -36,7 +43,7 @@ END;
 
 DECLARE @backupTmpl nvarchar(max) = N'
 DECLARE @file nvarchar(400) = N''{dir}{db}_'' + FORMAT(SYSDATETIME(), ''yyyyMMdd_HHmmss'') + N''.bak'';
-BACKUP DATABASE {qdb} TO DISK = @file WITH COMPRESSION, CHECKSUM, INIT, STATS = 10;
+BACKUP DATABASE {qdb} TO DISK = @file WITH COMPRESSION, CHECKSUM, INIT, STATS = 10{enc};
 RESTORE VERIFYONLY FROM DISK = @file WITH CHECKSUM;';
 
 DECLARE @trimTmpl nvarchar(max) = N'
@@ -80,24 +87,38 @@ IF @left > @keep
 
 DECLARE @owner sysname = SUSER_SNAME(0x01);  -- sa (works even if the sa login is disabled)
 DECLARE @i int = 1, @n int = (SELECT MAX(id) FROM @targets);
-DECLARE @db sysname, @dir nvarchar(260), @runAt int, @job sysname, @cmd nvarchar(max), @trim nvarchar(max), @desc nvarchar(512);
+DECLARE @db sysname, @dir nvarchar(260), @runAt int, @encrypt bit, @cert sysname, @enc nvarchar(300),
+        @job sysname, @cmd nvarchar(max), @trim nvarchar(max), @desc nvarchar(512);
 
 WHILE @i <= @n
 BEGIN
-    SELECT @db = db, @dir = dir, @runAt = runAt FROM @targets WHERE id = @i;
+    SELECT @db = db, @dir = dir, @runAt = runAt, @encrypt = encrypt FROM @targets WHERE id = @i;
     SET @job = N'QCI - Backup ' + @db;
+    SELECT @cert = NULL, @enc = N'';
+    IF @encrypt = 1
+    BEGIN
+        SELECT TOP (1) @cert = c.name
+        FROM msdb.dbo.backupset b JOIN master.sys.certificates c ON c.thumbprint = b.encryptor_thumbprint
+        WHERE b.database_name = @db AND b.type = 'D' AND b.encryptor_type LIKE 'CERTIFICATE%'
+        ORDER BY b.backup_finish_date DESC;
+        IF @cert IS NOT NULL
+            SET @enc = N', ENCRYPTION (ALGORITHM = AES_256, SERVER CERTIFICATE = ' + QUOTENAME(@cert) + N')';
+    END;
 
     IF DB_ID(@db) IS NULL
         RAISERROR(N'Database %s not found on this server; job not created.', 16, 1, @db);
+    ELSE IF @encrypt = 1 AND @cert IS NULL
+        RAISERROR(N'No certificate in master that encrypted an earlier full backup of %s; job not created.', 16, 1, @db);
     ELSE
     BEGIN
         EXEC master.sys.xp_create_subdir @dir;
 
-        SET @cmd  = REPLACE(REPLACE(REPLACE(@backupTmpl, N'{dir}', REPLACE(@dir, N'''', N'''''')),
-                            N'{db}', REPLACE(@db, N'''', N'''''')), N'{qdb}', QUOTENAME(@db));
+        SET @cmd  = REPLACE(REPLACE(REPLACE(REPLACE(@backupTmpl, N'{dir}', REPLACE(@dir, N'''', N'''''')),
+                            N'{db}', REPLACE(@db, N'''', N'''''')), N'{qdb}', QUOTENAME(@db)), N'{enc}', @enc);
         SET @trim = REPLACE(REPLACE(REPLACE(@trimTmpl, N'{dir}', REPLACE(@dir, N'''', N'''''')),
                             N'{db}', REPLACE(@db, N'''', N'''''')), N'{keep}', CAST(@keepCount AS nvarchar(5)));
-        SET @desc = N'Daily full backup to ' + @dir + N', keep newest ' + CAST(@keepCount AS nvarchar(5))
+        SET @desc = N'Daily full backup to ' + @dir + CASE WHEN @encrypt = 1 THEN N' (encrypted with ' + @cert + N')' ELSE N'' END
+                  + N', keep newest ' + CAST(@keepCount AS nvarchar(5))
                   + N'. Managed by QCI Infrastructure repo (sql/create-backup-jobs-keep-count.sql).';
 
         IF EXISTS (SELECT 1 FROM msdb.dbo.sysjobs WHERE name = @job)
@@ -119,7 +140,7 @@ BEGIN
 
         EXEC msdb.dbo.sp_add_jobserver @job_name = @job, @server_name = N'(local)';
 
-        PRINT N'Created job "' + @job + N'" -> ' + @dir;
+        PRINT N'Created job "' + @job + N'" -> ' + @dir + CASE WHEN @encrypt = 1 THEN N' encrypted with ' + @cert ELSE N'' END;
     END;
     SET @i += 1;
 END;
