@@ -1,0 +1,28 @@
+name: voiceip
+services:
+  asterisk:
+    build: ./asterisk
+    image: voiceip-asterisk
+    container_name: asterisk
+    # Host networking: SIP 5060/5061 and RTP 10000-20000 without 10k port mappings.
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - ./asterisk/conf/modules.conf:/etc/asterisk/modules.conf:ro
+      - ./asterisk/conf/logger.conf:/etc/asterisk/logger.conf:ro
+      - ./asterisk/conf/pjsip.conf:/etc/asterisk/pjsip.conf:ro
+      - ./asterisk/conf/rtp.conf:/etc/asterisk/rtp.conf:ro
+      - ./asterisk/conf/extensions.conf:/etc/asterisk/extensions.conf:ro
+      - /data/asterisk/keys:/etc/asterisk/keys:ro
+      - /data/asterisk/log:/var/log/asterisk
+
+  provisioning:
+    image: nginx:stable-alpine
+    container_name: provisioning
+    restart: unless-stopped
+    ports:
+      - "443:443"
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - /data/nginx/certs:/etc/nginx/certs:ro
+      - /data/provisioning:/srv/provisioning:ro
