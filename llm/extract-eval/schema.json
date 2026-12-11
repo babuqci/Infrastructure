@@ -1,0 +1,30 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "case_number",
+    "court",
+    "document_type",
+    "filing_date",
+    "plaintiffs",
+    "defendants",
+    "claim_amount",
+    "causes_of_action",
+    "plaintiff_attorney"
+  ],
+  "properties": {
+    "case_number": {"type": ["string", "null"], "description": "Docket or case number exactly as written, without a 'Case No.' prefix"},
+    "court": {"type": ["string", "null"], "description": "Court name in title case without a leading 'In the', e.g. 'District Court of Clark County, Nevada'"},
+    "document_type": {
+      "type": ["string", "null"],
+      "enum": ["complaint", "answer", "motion", "order", "judgment", "settlement agreement", "subpoena", "other", null],
+      "description": "Kind of filing"
+    },
+    "filing_date": {"type": ["string", "null"], "description": "Date filed, YYYY-MM-DD"},
+    "plaintiffs": {"type": "array", "items": {"type": "string"}, "description": "Each plaintiff's name only, in title case"},
+    "defendants": {"type": "array", "items": {"type": "string"}, "description": "Each defendant's name only, in title case"},
+    "claim_amount": {"type": ["number", "null"], "description": "Total damages claimed, number only"},
+    "causes_of_action": {"type": "array", "items": {"type": "string"}, "description": "Short name of each claim, e.g. 'Breach of contract'"},
+    "plaintiff_attorney": {"type": ["string", "null"], "description": "Lead plaintiff attorney's personal name only, no 'Esq.', firm or bar number"}
+  }
+}

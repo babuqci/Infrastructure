@@ -5,3 +5,7 @@ __pycache__/
 *.db
 config.toml
 *.key
+
+# extraction eval: sample documents and results hold customer data
+llm/extract-eval/samples/
+llm/extract-eval/results/
