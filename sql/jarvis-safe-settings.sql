@@ -4,13 +4,14 @@
 
   Server:  cost threshold for parallelism 5 -> 50 (CXPACKET/CXCONSUMER were the top real waits)
            optimize for ad hoc workloads 0 -> 1 (146k single-use plans held 4.1 GB of plan cache)
-           backup compression default 0 -> 1, remote admin connections 0 -> 1 (DAC for a hung server)
+           backup compression default 0 -> 1
+           (remote admin connections left at 0: remote DAC opens a listener; use DAC locally on the server)
   DB:      Query Store ON (needed before any compatibility-level change), indirect checkpoint 60 s,
            log autogrowth 10% -> 4096 MB
   tempdb:  data files and log pre-sized to 4096 MB, growth 1024 MB (were 64 MB / 8 MB),
            only if the tempdb drive keeps 60 GB free afterwards.
 
-  Rollback: sp_configure the four options back to 5 / 0 / 0 / 0 + RECONFIGURE;
+  Rollback: sp_configure the three options back to 5 / 0 / 0 + RECONFIGURE;
             ALTER DATABASE [QCIDB-Develop] SET QUERY_STORE = OFF, TARGET_RECOVERY_TIME = 0 SECONDS;
             log FILEGROWTH = 10%. tempdb: DBCC SHRINKFILE per file (or leave; harmless).
 */
@@ -24,7 +25,6 @@ EXEC sp_configure 'show advanced options', 1; RECONFIGURE;
 EXEC sp_configure 'cost threshold for parallelism', 50;
 EXEC sp_configure 'optimize for ad hoc workloads', 1;
 EXEC sp_configure 'backup compression default', 1;
-EXEC sp_configure 'remote admin connections', 1;
 RECONFIGURE;
 
 ALTER DATABASE [QCIDB-Develop] SET QUERY_STORE = ON;
