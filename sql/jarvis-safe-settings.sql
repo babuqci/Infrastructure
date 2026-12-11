@@ -15,7 +15,8 @@
             log FILEGROWTH = 10%. tempdb: DBCC SHRINKFILE per file (or leave; harmless).
 */
 SET NOCOUNT ON;
-IF ISNULL(CONVERT(sysname, SERVERPROPERTY('ServerName')), N'') <> N'DevSQLServer'  -- default instance only
+IF ISNULL(CONVERT(sysname, SERVERPROPERTY('MachineName')), N'') <> N'DevSQLServer'
+   OR ISNULL(CONVERT(sysname, SERVERPROPERTY('ServerName')), N'') <> N'DevSQLServer'  -- default instance only
    OR SERVERPROPERTY('InstanceName') IS NOT NULL OR DB_ID(N'QCIDB-Develop') IS NULL
     THROW 50000, N'Meant for DevSQLServer (QCIDB-Develop) only; nothing changed.', 1;
 
