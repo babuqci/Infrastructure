@@ -15,7 +15,8 @@
             log FILEGROWTH = 10%. tempdb: DBCC SHRINKFILE per file (or leave; harmless).
 */
 SET NOCOUNT ON;
-IF @@SERVERNAME <> N'DevSQLServer' BEGIN RAISERROR(N'Meant for DevSQLServer only; nothing changed.', 16, 1); RETURN; END;
+IF ISNULL(CONVERT(sysname, SERVERPROPERTY('MachineName')), N'') <> N'DevSQLServer' OR DB_ID(N'QCIDB-Develop') IS NULL
+    THROW 50000, N'Meant for DevSQLServer (QCIDB-Develop) only; nothing changed.', 1;
 
 EXEC sp_configure 'show advanced options', 1; RECONFIGURE;
 EXEC sp_configure 'cost threshold for parallelism', 50;
