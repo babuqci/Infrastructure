@@ -15,7 +15,9 @@
          pages), copy the rows back (identity values kept), remove the copy. The table keeps its
          definition, indexes, constraints, permissions and dependencies; any error rolls it all back.
          Skipped (reported) when the table is referenced by a foreign key, has triggers, schema-bound
-         dependents, or is temporal/replicated/CDC/memory-optimized/graph, or has rowversion columns.
+         dependents, change tracking, row-level security, encrypted or masked columns, is
+         temporal/replicated/CDC/memory-optimized/graph, or has rowversion columns.
+       New table work stops at 23:00 Pacific or whenever a backup is running on the server.
        Tables over 80 GB are reported, not touched. Five tries in a row without progress stop the job
        as failed.
     3. Quiet 23:00 Pacific until the midnight backup has finished (no shrink may overlap a backup).
@@ -46,7 +48,7 @@ DECLARE @size int, @used int, @target int, @next int, @after int, @fails int = 0
 DECLARE @oid int, @name nvarchar(300), @above bigint, @tot bigint, @lob bigint, @cci int, @heap int,
         @why nvarchar(200), @sql nvarchar(max), @cols nvarchar(max), @ident int, @stage nvarchar(300);
 
-IF @dryrun = 0 AND GETDATE() >= @end
+IF @dryrun = 0 AND (GETDATE() < DATEADD(hour, 6, @day) OR GETDATE() >= @end)
 BEGIN PRINT N''Outside the 22:00-06:00 Pacific window; not starting.''; RETURN; END;
 IF @dryrun = 1 SET @end = DATEADD(hour, 1, GETDATE());
 
@@ -62,7 +64,7 @@ BEGIN
     IF GETDATE() >= @end BEGIN PRINT N''Window over (6 am Pacific); the next nightly run continues.''; BREAK; END;
     -- Quiet from 23:00 Pacific until the midnight backup is done: no shrink may overlap a backup.
     IF @dryrun = 0 AND ((CAST(GETDATE() AS time) >= ''07:00'' AND CAST(GETDATE() AS time) < ''09:30'')
-        OR EXISTS (SELECT 1 FROM sys.dm_exec_requests WHERE command LIKE N''BACKUP%'' AND database_id = DB_ID()))
+        OR EXISTS (SELECT 1 FROM sys.dm_exec_requests WHERE command LIKE N''BACKUP%''))  -- any backup on the server
     BEGIN WAITFOR DELAY ''00:05:00''; CONTINUE; END;
 
     SELECT @size = size / 128 FROM sys.database_files WHERE file_id = @fileId;
@@ -111,6 +113,10 @@ BEGIN
                                  AND OBJECTPROPERTY(d.referencing_id, ''IsSchemaBound'') = 1) THEN N''schema-bound objects depend on it''
                     WHEN t.temporal_type <> 0 OR t.is_replicated = 1 OR t.is_tracked_by_cdc = 1 OR t.is_memory_optimized = 1
                          OR t.is_node = 1 OR t.is_edge = 1 THEN N''temporal, replicated, CDC, memory-optimized or graph''
+                    WHEN EXISTS (SELECT 1 FROM sys.change_tracking_tables ct WHERE ct.object_id = a.object_id) THEN N''change tracking enabled''
+                    WHEN EXISTS (SELECT 1 FROM sys.security_predicates sp WHERE sp.target_object_id = a.object_id) THEN N''row-level security policy''
+                    WHEN EXISTS (SELECT 1 FROM sys.columns cl WHERE cl.object_id = a.object_id
+                                 AND (cl.encryption_type IS NOT NULL OR cl.is_masked = 1)) THEN N''encrypted or masked column''
                     WHEN EXISTS (SELECT 1 FROM sys.columns cl WHERE cl.object_id = a.object_id
                                  AND (cl.system_type_id = 189 OR cl.is_column_set = 1 OR cl.is_filestream = 1)) THEN N''rowversion, column set or filestream column''
                     ELSE NULL END
@@ -126,7 +132,8 @@ BEGIN
     OPEN c; FETCH NEXT FROM c INTO @oid, @name, @above, @tot, @lob, @cci, @heap, @why;
     WHILE @@FETCH_STATUS = 0
     BEGIN
-        IF GETDATE() >= @end OR (@dryrun = 0 AND CAST(GETDATE() AS time) >= ''07:30'' AND CAST(GETDATE() AS time) < ''09:30'') BREAK;
+        IF GETDATE() >= @end OR (@dryrun = 0 AND ((CAST(GETDATE() AS time) >= ''07:00'' AND CAST(GETDATE() AS time) < ''09:30'')
+            OR EXISTS (SELECT 1 FROM sys.dm_exec_requests WHERE command LIKE N''BACKUP%''))) BREAK;
         SET @sql = NULL;
         IF @tot > @maxPages
             SET @msg = N''skip '' + @name + N'' ('' + CAST(@tot / 128 AS nvarchar(12)) + N'' MB, above the 80 GB limit)'';
