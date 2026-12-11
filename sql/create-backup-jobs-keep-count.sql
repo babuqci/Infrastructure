@@ -15,7 +15,7 @@
        Server service (xp_delete_file), which owns the .bak files it wrote.
 
   Targets are chosen by @@SERVERNAME: GRQCISQL01 (QCIDB, QCIDB_BETGRW), LammesSQLServer
-  (qcidb), LammesPlayerSQL (QCIDBDMZ) and QCILegalSQL (QCIDB, encrypted), all on K:. Add a branch below to use it on another server.
+  (qcidb), LammesPlayerSQL (QCIDBDMZ, lammes, lammesdev) and QCILegalSQL (QCIDB, encrypted), all on K:. Add a branch below to use it on another server.
   Safe to re-run: it drops and recreates the jobs. Run as sysadmin.
 */
 SET NOCOUNT ON;
@@ -31,7 +31,9 @@ ELSE IF @@SERVERNAME = N'LammesSQLServer'
         (N'qcidb', N'K:\MSSQL\Backup\QCIDB\', 13000);  -- 01:30, after the 01:00 LAMS_239_qcidb_backup table export
 ELSE IF @@SERVERNAME = N'LammesPlayerSQL'
     INSERT @targets (db, dir, runAt) VALUES
-        (N'QCIDBDMZ', N'K:\MSSQL\Backup\QCIDBDMZ\', 13000);  -- 01:30
+        (N'QCIDBDMZ',  N'K:\MSSQL\Backup\QCIDBDMZ\',  13000),  -- 01:30
+        (N'lammes',    N'K:\MSSQL\Backup\LAMMES\',    13500),  -- 01:35
+        (N'lammesdev', N'K:\MSSQL\Backup\LAMMESDEV\', 14000);  -- 01:40
 ELSE IF @@SERVERNAME = N'QCILegalSQL'
     -- TDE database whose weekly backups (K:\MSSQL\QCIDB_weekly, Sundays 11:00) are encrypted with
     -- this certificate (QCI_BackupCert, per msdb history 2026-11-28..12-06): encrypt these too.
