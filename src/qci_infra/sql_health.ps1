@@ -42,9 +42,10 @@ try {
 } catch { Gap 'serverproperty' $_ }
 
 try {
-    $dbs = @(Q "SELECT name, state_desc AS state FROM sys.databases WHERE LOWER(name) IN ('qcidb', 'qcidb-develop')")
+    $dbs = @(Q "SELECT name, state_desc AS state FROM sys.databases WHERE LOWER(name) IN ('qcidb', 'qcidbdmz', 'qcidb-develop')")
     $o.dbs = @($dbs | ForEach-Object { "$($_.name)=$($_.state)" })
-    $pick = @($dbs | Where-Object { $_.name -eq 'qcidb' }) + @($dbs) | Select-Object -First 1
+    # qcidb first; QCI Player SQL servers have qcidbdmz instead; the development server has qcidb-develop.
+    $pick = @(foreach ($n in 'qcidb', 'qcidbdmz', 'qcidb-develop') { $dbs | Where-Object { $_.name -eq $n } }) | Select-Object -First 1
     $o.db = if ($pick) { $pick.name } else { $null }
 } catch { Gap 'sys.databases' $_ }
 
