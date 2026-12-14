@@ -2,7 +2,7 @@
   Create (or replace) the SQL Agent job "QCI - Reclaim Space (nightly until done)" and its watchdog: give
   the free space inside the app database's data file back to the disk.
 
-  Each night, 22:00-06:00 Pacific (06:00-14:00 UTC; the servers run on UTC), in 5 GB steps toward used + 15%:
+  Each night, only 23:00-05:00 Pacific (07:00-13:00 UTC, PST; the servers run on UTC), in 5 GB steps toward used + 15%:
     1. Move the tables that own LOB or columnstore pages in the step, however few. DBCC SHRINKFILE stalls on
        those pages: on 2026-12-12 seven of them stopped NewDevelop, and on Jarvis one shrink ran 46 hours.
        - columnstore: ALTER INDEX ALL REBUILD (ONLINE on Developer edition, waiting at low priority);
@@ -17,11 +17,12 @@
        quiet time or 60 minutes of the end.
     2. DBCC SHRINKFILE for the step. Without progress, retry after moving every user table in the step; after
        4 tries list what is still there and fail until the next scheduled run.
-  Quiet 23:00 Pacific until the midnight backup has finished (no shrink may overlap a backup).
+  Quiet 23:45 Pacific until the midnight backup has finished (no shrink may overlap a backup).
 
   Watchdog, "QCI - Reclaim Space watchdog": a batch cannot interrupt its own shrink, so every 5 minutes this
-  job stops the reclaim job if it is inside a shrink during the quiet time, after 06:00 Pacific, or while a
-  backup runs. Stopping a shrink is safe: pages already moved stay moved. It never stops a table move.
+  job stops the reclaim job if it is inside a shrink during the quiet time or while a backup runs, and stops
+  it whatever it is doing outside 23:00-05:00 Pacific. Both are safe: pages a shrink already moved stay
+  moved, and a table move rolls back.
   The second schedule, 01:30 Pacific (09:30 UTC), starts the job again after such a stop.
 
   Both jobs are disabled once the target is reached. Disables the older "QCI - Shrink QCIDB (one-time)" job.
@@ -34,7 +35,7 @@ DECLARE @db sysname = CASE @@SERVERNAME WHEN N'DevSQLServer' THEN N'QCIDB-Develo
 IF @db IS NULL OR DB_ID(@db) IS NULL
 BEGIN RAISERROR(N'No reclaim-space database defined or found on server %s; nothing created.', 16, 1, @@SERVERNAME); RETURN; END;
 IF DATEDIFF(minute, GETUTCDATE(), GETDATE()) <> 0
-BEGIN RAISERROR(N'Server clock is not UTC; the 06:00-14:00 UTC window would be wrong. Nothing created.', 16, 1); RETURN; END;
+BEGIN RAISERROR(N'Server clock is not UTC; the 07:00-13:00 UTC window would be wrong. Nothing created.', 16, 1); RETURN; END;
 
 DECLARE @job sysname = N'QCI - Reclaim Space (nightly until done)', @watch sysname = N'QCI - Reclaim Space watchdog';
 DECLARE @cmd nvarchar(max) = N'
@@ -46,13 +47,13 @@ DECLARE @stepMB int = 5120, @maxPages bigint = CAST(80 AS bigint) * 131072;  -- 
 DECLARE @fileId int = (SELECT file_id FROM sys.database_files WHERE type = 0);
 DECLARE @online bit = CASE WHEN SERVERPROPERTY(''EngineEdition'') = 3 THEN 1 ELSE 0 END;  -- Developer/Enterprise
 DECLARE @day datetime = CAST(CAST(GETDATE() AS date) AS datetime);
-DECLARE @end datetime = DATEADD(hour, 14, @day);  -- 14:00 UTC = 6 am Pacific (PST)
+DECLARE @end datetime = DATEADD(hour, 13, @day);  -- 13:00 UTC = 5 am Pacific (PST)
 DECLARE @size int, @used int, @target int, @next int, @after int, @fails int = 0, @defer bit, @msg nvarchar(2048);
 DECLARE @oid int, @name nvarchar(300), @above bigint, @lobAbove bigint, @tot bigint, @cci int, @heap int,
         @why nvarchar(200), @sql nvarchar(max), @cols nvarchar(max), @ident int, @stage nvarchar(300);
 
-IF @dryrun = 0 AND (GETDATE() < DATEADD(hour, 6, @day) OR GETDATE() >= @end)
-BEGIN PRINT N''Outside the 22:00-06:00 Pacific window; not starting.''; RETURN; END;
+IF @dryrun = 0 AND (GETDATE() < DATEADD(hour, 7, @day) OR GETDATE() >= @end)
+BEGIN PRINT N''Outside the 23:00-05:00 Pacific window; not starting.''; RETURN; END;
 IF @dryrun = 1 SET @end = DATEADD(hour, 3, GETDATE());
 
 SELECT @size = size / 128, @used = FILEPROPERTY(name, ''SpaceUsed'') / 128 FROM sys.database_files WHERE file_id = @fileId;
@@ -64,9 +65,9 @@ RAISERROR(@msg, 0, 1) WITH NOWAIT;
 
 WHILE 1 = 1
 BEGIN
-    IF GETDATE() >= @end BEGIN PRINT N''Window over (6 am Pacific); the next nightly run continues.''; BREAK; END;
-    -- Quiet from 23:00 Pacific until the midnight backup is done: no shrink may overlap a backup.
-    IF @dryrun = 0 AND ((CAST(GETDATE() AS time) >= ''07:00'' AND CAST(GETDATE() AS time) < ''09:30'')
+    IF GETDATE() >= @end BEGIN PRINT N''Window over (5 am Pacific); the next nightly run continues.''; BREAK; END;
+    -- Quiet from 23:45 Pacific until the midnight backup is done: no shrink may overlap a backup.
+    IF @dryrun = 0 AND ((CAST(GETDATE() AS time) >= ''07:45'' AND CAST(GETDATE() AS time) < ''09:30'')
         OR EXISTS (SELECT 1 FROM sys.dm_exec_requests WHERE command LIKE N''BACKUP%''))  -- any backup on the server
     BEGIN WAITFOR DELAY ''00:05:00''; CONTINUE; END;
 
@@ -122,12 +123,12 @@ BEGIN
     OPEN c; FETCH NEXT FROM c INTO @oid, @name, @above, @lobAbove, @tot, @cci, @heap, @why;
     WHILE @@FETCH_STATUS = 0
     BEGIN
-        IF GETDATE() >= @end OR (@dryrun = 0 AND ((CAST(GETDATE() AS time) >= ''07:00'' AND CAST(GETDATE() AS time) < ''09:30'')
+        IF GETDATE() >= @end OR (@dryrun = 0 AND ((CAST(GETDATE() AS time) >= ''07:45'' AND CAST(GETDATE() AS time) < ''09:30'')
             OR EXISTS (SELECT 1 FROM sys.dm_exec_requests WHERE command LIKE N''BACKUP%''))) BEGIN SET @defer = 1; BREAK; END;
         SET @sql = NULL;
         IF @tot > @maxPages
             SET @msg = N''skip '' + @name + N'' (above the 80 GB limit)'';
-        ELSE IF @dryrun = 0 AND @tot > 1310720 AND ((CAST(GETDATE() AS time) >= ''06:30'' AND CAST(GETDATE() AS time) < ''07:00'')
+        ELSE IF @dryrun = 0 AND @tot > 1310720 AND ((CAST(GETDATE() AS time) >= ''07:15'' AND CAST(GETDATE() AS time) < ''07:45'')
                 OR DATEADD(minute, 60, GETDATE()) >= @end)
         BEGIN
             SET @defer = 1;  -- over 10 GB and too close to the backup or the end of the window
@@ -187,7 +188,7 @@ COMMIT;'';
     IF @defer = 1 BEGIN WAITFOR DELAY ''00:05:00''; CONTINUE; END;  -- do not shrink onto tables not moved yet
 
     -- 2. Shrink one step. Nothing in this batch can interrupt a running shrink; the watchdog job does.
-    IF (CAST(GETDATE() AS time) >= ''07:00'' AND CAST(GETDATE() AS time) < ''09:30'') OR GETDATE() >= @end
+    IF (CAST(GETDATE() AS time) >= ''07:45'' AND CAST(GETDATE() AS time) < ''09:30'') OR GETDATE() >= @end
         OR EXISTS (SELECT 1 FROM sys.dm_exec_requests WHERE command LIKE N''BACKUP%'') CONTINUE;
     SET @msg = CONVERT(nvarchar(19), GETDATE(), 120) + N'' shrinking to '' + CAST(@next AS nvarchar(12)) + N'' MB'';
     RAISERROR(@msg, 0, 1) WITH NOWAIT;
@@ -235,7 +236,7 @@ BEGIN
     SET @oldNote = N'; disabled older job "' + @old + N'"';
 END;
 DECLARE @owner sysname = SUSER_SNAME(0x01), @id uniqueidentifier, @desc nvarchar(512) = N'Shrink the ' + @db
-    + N' data file to used + 15%, moving the tables that block it. Nightly 22:00-06:00 Pacific until done. '
+    + N' data file to used + 15%, moving the tables that block it. Nightly 23:00-05:00 Pacific until done. '
     + N'Managed by QCI Infrastructure repo (sql/create-reclaim-space-job.sql).';
 IF EXISTS (SELECT 1 FROM msdb.dbo.sysjobs WHERE name = @watch) EXEC msdb.dbo.sp_delete_job @job_name = @watch;
 IF EXISTS (SELECT 1 FROM msdb.dbo.sysjobs WHERE name = @job) EXEC msdb.dbo.sp_delete_job @job_name = @job;
@@ -243,8 +244,8 @@ EXEC msdb.dbo.sp_add_job @job_name = @job, @owner_login_name = @owner, @descript
 EXEC msdb.dbo.sp_add_jobstep @job_name = @job, @step_id = 1, @step_name = N'Move blocking tables and shrink',
      @subsystem = N'TSQL', @database_name = @db, @command = @cmd, @on_success_action = 1, @on_fail_action = 2,
      @output_file_name = N'$(ESCAPE_SQUOTE(SQLLOGDIR))\QCI_ReclaimSpace.txt', @flags = 2;
-EXEC msdb.dbo.sp_add_jobschedule @job_name = @job, @name = N'Nightly 22:00 Pacific (06:00 UTC)',
-     @freq_type = 4, @freq_interval = 1, @active_start_time = 060000;
+EXEC msdb.dbo.sp_add_jobschedule @job_name = @job, @name = N'Nightly 23:00 Pacific (07:00 UTC)',
+     @freq_type = 4, @freq_interval = 1, @active_start_time = 070000;
 EXEC msdb.dbo.sp_add_jobschedule @job_name = @job, @name = N'After the backup, 01:30 Pacific (09:30 UTC)',
      @freq_type = 4, @freq_interval = 1, @active_start_time = 093000;
 EXEC msdb.dbo.sp_add_jobserver @job_name = @job, @server_name = N'(local)';
@@ -252,22 +253,23 @@ EXEC msdb.dbo.sp_add_jobserver @job_name = @job, @server_name = N'(local)';
 -- The shrink session is found by its Agent program name, which contains the job id in hex.
 DECLARE @wcmd nvarchar(max) = N'SET NOCOUNT ON;
 DECLARE @t time = CAST(GETDATE() AS time);
-IF ((@t >= ''07:00'' AND @t < ''09:30'') OR @t >= ''14:00'' OR @t < ''06:00''
+DECLARE @outside bit = CASE WHEN @t >= ''13:00'' OR @t < ''07:00'' THEN 1 ELSE 0 END;
+IF (@outside = 1 OR (@t >= ''07:45'' AND @t < ''09:30'')
     OR EXISTS (SELECT 1 FROM sys.dm_exec_requests WHERE command LIKE N''BACKUP%''))
    AND EXISTS (SELECT 1 FROM sys.dm_exec_requests r JOIN sys.dm_exec_sessions s ON s.session_id = r.session_id
                WHERE s.program_name LIKE N''SQLAgent - TSQL JobStep (Job '
     + CONVERT(nvarchar(34), CAST(@id AS binary(16)), 1) + N'%''
-                 AND r.command IN (N''DbccFilesCompact'', N''DbccLOBCompact'', N''DbccSpaceReclaim''))
+                 AND (@outside = 1 OR r.command IN (N''DbccFilesCompact'', N''DbccLOBCompact'', N''DbccSpaceReclaim'')))
 BEGIN
-    PRINT N''Stopping the reclaim job: shrink running outside its allowed time.'';
+    PRINT N''Stopping the reclaim job: running outside its allowed time.'';
     EXEC msdb.dbo.sp_stop_job @job_name = N''' + @job + N''';
 END;';
 EXEC msdb.dbo.sp_add_job @job_name = @watch, @owner_login_name = @owner,
-     @description = N'Stops the reclaim-space job when its shrink runs into the backup or past 06:00 Pacific. Managed by QCI Infrastructure repo (sql/create-reclaim-space-job.sql).';
+     @description = N'Stops the reclaim-space job when its shrink runs into the backup, or when it runs outside 23:00-05:00 Pacific. Managed by QCI Infrastructure repo (sql/create-reclaim-space-job.sql).';
 EXEC msdb.dbo.sp_add_jobstep @job_name = @watch, @step_id = 1, @step_name = N'Stop an overrunning shrink',
      @subsystem = N'TSQL', @database_name = N'master', @command = @wcmd, @on_success_action = 1, @on_fail_action = 2;
-EXEC msdb.dbo.sp_add_jobschedule @job_name = @watch, @name = N'Every 5 minutes, 23:00-07:00 Pacific',
+EXEC msdb.dbo.sp_add_jobschedule @job_name = @watch, @name = N'Every 5 minutes, all day',
      @freq_type = 4, @freq_interval = 1, @freq_subday_type = 4, @freq_subday_interval = 5,
-     @active_start_time = 070000, @active_end_time = 150000;
+     @active_start_time = 000000, @active_end_time = 235959;
 EXEC msdb.dbo.sp_add_jobserver @job_name = @watch, @server_name = N'(local)';
 SELECT N'Created job "' + @job + N'" and its watchdog on ' + @@SERVERNAME + N' for ' + @db + @oldNote AS result;
