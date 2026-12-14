@@ -40,6 +40,7 @@ BEGIN RAISERROR(N'Server clock is not UTC; the 07:00-13:00 UTC window would be w
 DECLARE @job sysname = N'QCI - Reclaim Space (nightly until done)', @watch sysname = N'QCI - Reclaim Space watchdog';
 DECLARE @cmd nvarchar(max) = N'
 SET NOCOUNT ON;
+SET QUOTED_IDENTIFIER ON;  -- SQL Agent turns it off; rebuilding filtered or computed-column indexes needs it
 SET LOCK_TIMEOUT 30000;  -- a table lock waits at most 30 s; that table is skipped this round
 DECLARE @dryrun bit = {dryrun};  -- 1: report the first step, change nothing
 DECLARE @job sysname = N''{job}'', @watch sysname = N''{watch}'';
