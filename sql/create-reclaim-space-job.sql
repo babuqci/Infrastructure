@@ -42,6 +42,7 @@ DECLARE @cmd nvarchar(max) = N'
 SET NOCOUNT ON;
 SET QUOTED_IDENTIFIER ON;  -- SQL Agent turns it off; rebuilding filtered or computed-column indexes needs it
 SET LOCK_TIMEOUT 30000;  -- a table lock waits at most 30 s; that table is skipped this round
+SET DEADLOCK_PRIORITY LOW;  -- in a deadlock with ETL or the app, this job is the one rolled back
 DECLARE @dryrun bit = {dryrun};  -- 1: report the first step, change nothing
 DECLARE @job sysname = N''{job}'', @watch sysname = N''{watch}'';
 DECLARE @stepMB int = 5120, @maxPages bigint = CAST(80 AS bigint) * 131072;  -- 5 GB shrink steps; tables up to 80 GB
@@ -146,12 +147,12 @@ BEGIN
                 SET @ident = OBJECTPROPERTY(@oid, ''TableHasIdentity'');
                 SET @stage = N''[dbo].'' + QUOTENAME(N''QCI_Reclaim_'' + CAST(@oid AS nvarchar(12)));
                 SET @sql = N''SET XACT_ABORT ON; BEGIN TRAN;
-SELECT '' + @cols + N'' INTO '' + @stage + N'' FROM '' + @name + N'' WITH (TABLOCKX, HOLDLOCK);
+SELECT '' + @cols + N'' INTO '' + @stage + N'' FROM '' + @name + N'' WITH (TABLOCKX, HOLDLOCK) OPTION (MAXDOP 1);
 DECLARE @n bigint = @@ROWCOUNT, @id numeric(38, 0) = IDENT_CURRENT(N'''''' + REPLACE(@name, N'''''''', N'''''''''''') + N'''''');
 TRUNCATE TABLE '' + @name + N'';''
                     + CASE WHEN @ident = 1 THEN N''
 SET IDENTITY_INSERT '' + @name + N'' ON;'' ELSE N'''' END + N''
-INSERT INTO '' + @name + N'' WITH (TABLOCK) ('' + @cols + N'') SELECT '' + @cols + N'' FROM '' + @stage + N'';
+INSERT INTO '' + @name + N'' WITH (TABLOCK) ('' + @cols + N'') SELECT '' + @cols + N'' FROM '' + @stage + N'' OPTION (MAXDOP 1);  -- parallel copies deadlocked on their own threads
 IF @@ROWCOUNT <> @n THROW 50001, N''''row count changed during copy back; rolled back'''', 1;''
                     + CASE WHEN @ident = 1 THEN N''
 SET IDENTITY_INSERT '' + @name + N'' OFF;
