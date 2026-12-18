@@ -42,7 +42,7 @@ DECLARE @cmd nvarchar(max) = N'
 SET NOCOUNT ON;
 SET QUOTED_IDENTIFIER ON;  -- SQL Agent turns it off; rebuilding filtered or computed-column indexes needs it
 SET LOCK_TIMEOUT 30000;  -- a table lock waits at most 30 s; that table is skipped this round
-SET DEADLOCK_PRIORITY LOW;  -- in a deadlock with ETL or the app, this job is the one rolled back
+SET DEADLOCK_PRIORITY -10;  -- lowest; ETL runs at -10 too, and then the job, having little log, is rolled back
 DECLARE @dryrun bit = {dryrun};  -- 1: report the first step, change nothing
 DECLARE @job sysname = N''{job}'', @watch sysname = N''{watch}'';
 DECLARE @stepMB int = 5120, @maxPages bigint = CAST(80 AS bigint) * 131072;  -- 5 GB shrink steps; tables up to 80 GB
@@ -52,7 +52,7 @@ DECLARE @day datetime = CAST(CAST(GETDATE() AS date) AS datetime);
 DECLARE @end datetime = DATEADD(hour, 13, @day);  -- 13:00 UTC = 5 am Pacific (PST)
 DECLARE @size int, @used int, @target int, @next int, @after int, @fails int = 0, @defer bit, @msg nvarchar(2048);
 DECLARE @oid int, @name nvarchar(300), @above bigint, @lobAbove bigint, @tot bigint, @cci int, @heap int,
-        @why nvarchar(200), @sql nvarchar(max), @cols nvarchar(max), @ident int, @stage nvarchar(300);
+        @why nvarchar(200), @sql nvarchar(max), @cols nvarchar(max), @ident int, @stage nvarchar(300), @est int;
 
 IF @dryrun = 0 AND (GETDATE() < DATEADD(hour, 7, @day) OR GETDATE() >= @end)
 BEGIN PRINT N''Outside the 23:00-05:00 Pacific window; not starting.''; RETURN; END;
@@ -128,13 +128,23 @@ BEGIN
         IF GETDATE() >= @end OR (@dryrun = 0 AND ((CAST(GETDATE() AS time) >= ''07:45'' AND CAST(GETDATE() AS time) < ''09:30'')
             OR EXISTS (SELECT 1 FROM sys.dm_exec_requests WHERE command LIKE N''BACKUP%''))) BEGIN SET @defer = 1; BREAK; END;
         SET @sql = NULL;
+        -- Estimated minutes, from observed runs: columnstore rebuild 5 per GB, other moves 2 per GB.
+        SET @est = 1 + CAST(@tot / 131072 AS int) * CASE WHEN @cci = 1 THEN 5 ELSE 2 END;
         IF @tot > @maxPages
             SET @msg = N''skip '' + @name + N'' (above the 80 GB limit)'';
-        ELSE IF @dryrun = 0 AND @tot > 1310720 AND ((CAST(GETDATE() AS time) >= ''07:15'' AND CAST(GETDATE() AS time) < ''07:45'')
-                OR DATEADD(minute, 60, GETDATE()) >= @end)
+        ELSE IF @cci = 1 AND @fails = 0 AND @tot > 131072 AND @above * 10 < @tot AND @above <= 12800
+            -- A rebuild rewrites the whole table and part of the new copy can land at the end of the file again,
+            -- so a table over 1 GB with at most 100 MB and under 10% of its pages up there is left to the shrink.
+            -- After a shrink without progress (@fails > 0) it is rebuilt.
+            SET @msg = N''leave '' + @name + N'' (few pages up there; the shrink moves them)'';
+        ELSE IF @est > 210  -- longer than 09:30-13:00 UTC: waiting for it would hold back the shrink every night
+            SET @msg = N''skip '' + @name + N'' (about '' + CAST(@est AS nvarchar(12)) + N'' min; longer than any stretch of the window)'';
+        ELSE IF @dryrun = 0 AND @tot > 131072
+                AND ((CAST(GETDATE() AS time) < ''07:45'' AND CAST(DATEADD(minute, @est, GETDATE()) AS time) >= ''07:45'')
+                     OR DATEADD(minute, @est, GETDATE()) >= @end)
         BEGIN
-            SET @defer = 1;  -- over 10 GB and too close to the backup or the end of the window
-            SET @msg = N''later '' + @name + N'' (too large for the time left)'';
+            SET @defer = 1;  -- over 1 GB and would not finish before the backup quiet time or the end of the window
+            SET @msg = N''later '' + @name + N'' (about '' + CAST(@est AS nvarchar(12)) + N'' min; too long for the time left)'';
         END
         ELSE IF @cci = 0 AND @lobAbove > 0
         BEGIN
