@@ -52,7 +52,8 @@ DECLARE @day datetime = CAST(CAST(GETDATE() AS date) AS datetime);
 DECLARE @end datetime = DATEADD(hour, 13, @day);  -- 13:00 UTC = 5 am Pacific (PST)
 DECLARE @size int, @used int, @target int, @next int, @after int, @fails int = 0, @defer bit, @msg nvarchar(2048);
 DECLARE @oid int, @name nvarchar(300), @above bigint, @lobAbove bigint, @tot bigint, @cci int, @heap int,
-        @why nvarchar(200), @sql nvarchar(max), @cols nvarchar(max), @ident int, @stage nvarchar(300), @est int;
+        @why nvarchar(200), @sql nvarchar(max), @cols nvarchar(max), @ident int, @stage nvarchar(300), @est int,
+        @noLeave bit, @left bit;
 
 IF @dryrun = 0 AND (GETDATE() < DATEADD(hour, 7, @day) OR GETDATE() >= @end)
 BEGIN PRINT N''Outside the 23:00-05:00 Pacific window; not starting.''; RETURN; END;
@@ -80,6 +81,8 @@ BEGIN
         RAISERROR(@msg, 0, 1) WITH NOWAIT;
         IF @dryrun = 0
         BEGIN
+            IF EXISTS (SELECT 1 FROM sys.extended_properties WHERE class = 0 AND name = N''QCI_Reclaim_LeaveAt'')
+                EXEC sys.sp_dropextendedproperty @name = N''QCI_Reclaim_LeaveAt'';
             EXEC msdb.dbo.sp_update_job @job_name = @job, @enabled = 0;
             EXEC msdb.dbo.sp_update_job @job_name = @watch, @enabled = 0;
         END;
@@ -92,7 +95,11 @@ BEGIN
     --    progress, move every user table owning any page up there.
     --    Columnstore: rebuild (online on Developer). Rowstore with LOB pages up there, which a rebuild does
     --    not move: copy out, truncate, copy back in one transaction. Other rowstore: rebuild.
-    SET @defer = 0;
+    SET @defer = 0; SET @left = 0;
+    -- Tables were left to the shrink at this cut before (this run or an earlier one, which the watchdog may have
+    -- stopped mid-shrink): rebuild them this time instead.
+    SET @noLeave = CASE WHEN EXISTS (SELECT 1 FROM sys.extended_properties WHERE class = 0
+        AND name = N''QCI_Reclaim_LeaveAt'' AND CAST(value AS int) = @next) THEN 1 ELSE 0 END;
     DECLARE c CURSOR LOCAL STATIC FOR
         SELECT a.object_id, QUOTENAME(OBJECT_SCHEMA_NAME(a.object_id)) + N''.'' + QUOTENAME(OBJECT_NAME(a.object_id)),
                a.pages, a.lobPages, ps.tot, x.cci,
@@ -132,11 +139,14 @@ BEGIN
         SET @est = 1 + CAST(@tot / 131072 AS int) * CASE WHEN @cci = 1 THEN 5 ELSE 2 END;
         IF @tot > @maxPages
             SET @msg = N''skip '' + @name + N'' (above the 80 GB limit)'';
-        ELSE IF @cci = 1 AND @fails = 0 AND @tot > 131072 AND @above * 10 < @tot AND @above <= 12800
+        ELSE IF @cci = 1 AND @fails = 0 AND @noLeave = 0 AND @tot > 131072 AND @above * 10 < @tot AND @above <= 12800
+        BEGIN
             -- A rebuild rewrites the whole table and part of the new copy can land at the end of the file again,
-            -- so a table over 1 GB with at most 100 MB and under 10% of its pages up there is left to the shrink.
-            -- After a shrink without progress (@fails > 0) it is rebuilt.
+            -- so a table over 1 GB with at most 100 MB and under 10% of its pages up there is left to the shrink,
+            -- once per cut: after a shrink without progress, or at the same cut again, it is rebuilt.
+            SET @left = 1;
             SET @msg = N''leave '' + @name + N'' (few pages up there; the shrink moves them)'';
+        END
         ELSE IF @est > 210  -- longer than 09:30-13:00 UTC: waiting for it would hold back the shrink every night
             SET @msg = N''skip '' + @name + N'' (about '' + CAST(@est AS nvarchar(12)) + N'' min; longer than any stretch of the window)'';
         ELSE IF @dryrun = 0 AND @tot > 131072
@@ -198,6 +208,13 @@ COMMIT;'';
     CLOSE c; DEALLOCATE c;
     IF @dryrun = 1 BREAK;
     IF @defer = 1 BEGIN WAITFOR DELAY ''00:05:00''; CONTINUE; END;  -- do not shrink onto tables not moved yet
+    IF @left = 1  -- remember the cut, so the next attempt at it (even after the watchdog stops this run) rebuilds
+    BEGIN
+        IF EXISTS (SELECT 1 FROM sys.extended_properties WHERE class = 0 AND name = N''QCI_Reclaim_LeaveAt'')
+            EXEC sys.sp_updateextendedproperty @name = N''QCI_Reclaim_LeaveAt'', @value = @next;
+        ELSE
+            EXEC sys.sp_addextendedproperty @name = N''QCI_Reclaim_LeaveAt'', @value = @next;
+    END;
 
     -- 2. Shrink one step. Nothing in this batch can interrupt a running shrink; the watchdog job does.
     IF (CAST(GETDATE() AS time) >= ''07:45'' AND CAST(GETDATE() AS time) < ''09:30'') OR GETDATE() >= @end
