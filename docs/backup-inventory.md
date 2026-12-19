@@ -7,6 +7,7 @@ Every SQL server has up to three layers:
 1. **Native backups** — SQL Agent jobs write compressed `.bak` full backups to a local disk folder. No log or differential backups.
 2. **Azure Backup** — the `sql-daily-full` policy in a Recovery Services vault. Applies to 12 servers.
 3. **Blob copy for the Grok bot** — the newest native QCIDB `.bak` from 11 servers is copied to `https://qcisqlbakfiles.blob.core.windows.net/qcidb/<server>/<file>`.
+4. **Private blob copy** — QCIFinSQL and QCILegalSQL send their newest QCIDB `.bak` to `qcifinlegalbak/sqlbak` (section 4). The Grok bot has no access to it.
 
 ## 1. Native backups
 
@@ -19,7 +20,7 @@ Retention is how many backups the folder keeps.
 | grqcisql01 | QCIDB | 01:00 | ~20 min | `K:\MSSQL\Backup\QCIDB` | newest 5 | `QCIDB_YYYYMMDD_HHMMSS.bak` |
 | grqcisql01 | QCIDB_BETGRW | 01:30 | ~45 min | `K:\MSSQL\Backup\QCIDB_BETGRW` | newest 5 | `QCIDB_BETGRW_YYYYMMDD_HHMMSS.bak` |
 | lammessqlserver | qcidb | 01:30 | <1 min | `K:\MSSQL\Backup\QCIDB` | newest 5 | `qcidb_YYYYMMDD_HHMMSS.bak` |
-| lammesplayersql | — | — | — | — | — | **none**: the job script is in the repo but was never installed (Azure Backup only) |
+| lammesplayersql | QCIDBDMZ, lammes, lammesdev | 01:30, 01:35, 01:40 | — | `K:\MSSQL\Backup\<DB>` | newest 5 | **pending**: a sysadmin must run `sql/create-backup-jobs-keep-count.sql` once (the folder is ready). Until then, Azure Backup only |
 | neosqlserver | QCIDB | 08:00 | ~40 min | `K:\MSSQL\Backup\QCIDB` | 7 days | `QCIDB_FULL_YYYYMMDD_HHMMSS.bak` |
 | newdevelop2sql | QCIDB | 08:00 | ~30 min | `K:\MSSQL\Backup\QCIDB` | 7 days | `QCIDB_FULL_YYYYMMDD_HHMMSS.bak` |
 | newdevelopsql | QCIDB | 08:00 | ~50 min | `K:\MSSQL\Backup\QCIDB` | 7 days | `QCIDB_FULL_YYYYMMDD_HHMMSS.bak` |
@@ -31,6 +32,7 @@ Retention is how many backups the folder keeps.
 | stockyardsdbserver | QCIDBDMZ | 00:03 | ~1 min | `G:\MSSQL\Backup\QCIDBDMZ` | 7 days | same pattern |
 | stockyardsdbserver | STKYRD_TRANS | 00:04 | <1 min | `G:\MSSQL\Backup\STKYRD_TRANS` | 7 days | same pattern |
 | stockyardsdbserver | STOCKLAKE | 00:04 | ~1 min | `G:\MSSQL\Backup\STOCKLAKE` | 7 days | same pattern |
+| stockyardsappserver | QCIDBDMZ (Express) | 01:30 | — | `F:\MSSQL\Backup\QCIDBDMZ` | newest 5 | `QCIDBDMZ_YYYYMMDD_HHMMSS.bak`, uncompressed. Scheduled task `QCI - Backup QCIDBDMZ` (Express has no SQL Agent); **pending**: a sysadmin must run `sql/grant-system-backup-express.sql` once |
 | devsqlserver | QCIDB-Develop | 08:00 | ~1 h 40 min | `K:\MSSQL\Backup\QCIDB-Develop` | 7 days | — |
 | qcifinsql | QCIDB | 02:00 | <1 min | `F:\MSSQL\Backup` | 7 days | — |
 | qcilegalsql | QCIDB | 09:00 | ~35 min | `K:\MSSQL\Backup\QCIDB` | newest 5 | `QCIDB_YYYYMMDD_HHMMSS.bak`, **encrypted** (AES-256, certificate `QCI_BackupCert`) |
@@ -107,11 +109,27 @@ The Grok service principal has no access to the vaults.
   - devsqlserver, qcifinsql and qcilegalsql;
   - Azure Backup recovery points.
 
+## 4. Private blob copy (QCIFinSQL, QCILegalSQL)
+
+- **Storage:** account `qcifinlegalbak` (resource group `rg-qci-private-backups`, QCI Internal, westus2, LRS), container `sqlbak`. Files are at `<server>/<native file name>`.
+- **Locked down:** shared-key access is off, so there are no account keys or SAS tokens. Public access is off, and TLS 1.2 is the minimum.
+- **Who can read:** only Babu's account, through Storage Blob Data Contributor on the account.
+- **Who can write:** each server signs in as its own service principal in the QCI Internal tenant: `qci-qcifinsql-bak-uploader` and `qci-qcilegalsql-bak-uploader`.
+  - Both have the write-only role `QCI Backup Blob Uploader` on the container; they can't read, list or delete.
+  - The VMs' own managed identities can't be used, because they belong to the Pay-As-You-Go tenant.
+  - Each secret is DPAPI-encrypted to the machine in `C:\ProgramData\QCI\BlobUpload\spn-private.json`, readable only by SYSTEM and Administrators. The secrets expire around 2027-12-19.
+- **Schedule:** the hourly task `QCI - Upload QCIDB backup to private blob` sends the newest single-file native QCIDB full. The QCILegalSQL weekly 64-file striped set isn't sent.
+- **What's sent:** QCILegalSQL's files stay encrypted with the `QCI_BackupCert` certificate, which is not stored here.
+- **Retention:** a lifecycle rule deletes files about 7 days after upload.
+- **Limit:** QCI Internal subscription Owners can still grant themselves access, because Azure permissions can't stop that. Assignments are visible in the account's Access control (IAM).
+
 ## Not backed up / other
 
-- **stockyardsappserver:** its `QCIDBDMZ` (SQL Express) has **no backup at all**.
-- **lammesplayersql:** no native backups (see section 1).
-- **devsqlserver, qcifinsql, qcilegalsql:** native only, with no off-server copy. They're in the QCI Pay-As-You-Go subscription, where `Microsoft.RecoveryServices` isn't registered.
+- **stockyardsappserver:** its `QCIDBDMZ` (SQL Express) has no backup until the grant in section 1 is run.
+- **lammesplayersql:** no native backups until its job script is run (see section 1).
+- **devsqlserver:** native backups only, with no off-server copy.
+- **qcifinsql, qcilegalsql:** native backups, plus the private blob copy (section 4).
+- **devsqlserver, qcifinsql, qcilegalsql** have no Azure Backup. They're in the QCI Pay-As-You-Go subscription (tenant `bbc0108d-…`), where `Microsoft.RecoveryServices` isn't registered.
 - **No user databases:** grqciapp01, lammesappserver, neoappserver, newdevelopapp, qcidemoapp, qcidevappserver, qcifinapp, qcihotfixapp, qciplayer and rsgappserver run SQL Express with system databases only.
 - **qci-portal-prod:** registered as a SQL VM, but no SQL instance is running.
 - **Older vaults:**
