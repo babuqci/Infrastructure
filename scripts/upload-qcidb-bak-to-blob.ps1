@@ -2,7 +2,8 @@
 Copies the newest native QCIDB full backup to blob storage for the Grok bot.
 
 Runs hourly as SYSTEM from the scheduled task "QCI - Upload QCIDB backup to blob".
-Reads msdb for the newest finished, non-copy-only QCIDB full; uploads it once to
+Reads msdb for the newest finished, non-copy-only QCIDB full written to a disk file
+(not Azure Backup's, which go to a virtual device); uploads it once to
   https://qcisqlbakfiles.blob.core.windows.net/qcidb/<server>/<file>
 signing in with the VM's managed identity (role "QCI Backup Blob Uploader":
 write only, no read/list/delete). The container's lifecycle rule deletes files
@@ -24,6 +25,7 @@ $cmd.CommandText = @"
 SELECT TOP 1 mf.physical_device_name
 FROM msdb.dbo.backupset b JOIN msdb.dbo.backupmediafamily mf ON mf.media_set_id = b.media_set_id
 WHERE b.database_name = 'QCIDB' AND b.type = 'D' AND b.is_copy_only = 0 AND b.backup_finish_date IS NOT NULL
+  AND mf.device_type = 2  -- disk file; Azure Backup's fulls go to a virtual device (7) named by a GUID
 ORDER BY b.backup_finish_date DESC
 "@
 $file = $cmd.ExecuteScalar()
