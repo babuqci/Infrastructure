@@ -5,7 +5,7 @@ As of 2026-12-19, read from each server's msdb history, its backup folders, and 
 Every SQL server has up to three layers:
 
 1. **Native backups** — SQL Agent jobs write compressed `.bak` full backups to a local disk folder. No log or differential backups.
-2. **Azure Backup** — the `sql-daily-full` policy in a Recovery Services vault. Applies to 12 servers.
+2. **Azure Backup** — the `sql-daily-full` policy in a Recovery Services vault (`sql-daily-full-express` for SQL Express). Applies to 13 servers.
 3. **Blob copy for the Grok bot** — the newest native QCIDB `.bak` from 11 servers is copied to `https://qcisqlbakfiles.blob.core.windows.net/qcidb/<server>/<file>`.
 4. **Private blob copy** — QCIFinSQL and QCILegalSQL send their newest QCIDB `.bak` to `qcifinlegalbak/sqlbak` (section 4). The Grok bot has no access to it.
 
@@ -59,6 +59,7 @@ The policy is the same in all 3 vaults:
 - **Storage:** locally redundant.
 - **Auto-protection:** on for every instance, so new databases are added automatically. System databases are included.
 - **First runs:** 2026-12-19, all 83 databases Healthy.
+- **SQL Express (stockyardsappserver):** Express can't compress backups, so it uses `sql-daily-full-express` in `qci-backup-westus3-lrs`. That policy is a copy of `sql-daily-full` with compression off. Added 2026-12-21 with an on-demand full of each database (kept to 2027-02-04, since on-demand fulls must be kept at least 45 days). 87 databases in total.
 
 | Vault (resource group `rg-qci-backups`) | Server | Databases protected |
 |---|---|---|
@@ -73,6 +74,7 @@ The policy is the same in all 3 vaults:
 | | lammessqlserver | qcidb |
 | | newdevelop2sql | QCIDB, QCIDB_FixedSource, QCIDB-INSTALL01 |
 | | stockyardsdbserver | QCIDB, QCIDBDMZ, STKYRD_TRANS*, STOCKLAKE |
+| | stockyardsappserver (Express) | QCIDBDMZ, plus master, model, msdb |
 | `qci-backup-canadacentral-lrs` | grqcisql01 | QCIDB, QCIDB_BETGRW, DWConfiguration*, DWDiagnostics, DWQueue |
 
 \* FULL recovery, so these also get hourly log backups. Databases not listed in section 1 have Azure Backup only.
@@ -82,7 +84,7 @@ You can't download Azure Backup recovery points as files directly. To get one:
 - restore it to a SQL instance, or
 - use "Restore as files" to write `.bak` files to a folder on a VM that is registered in the same vault.
 
-The Grok service principal has no access to the vaults.
+The Grok service principal has Backup Reader on `rg-qci-backups`. It can see items, jobs and alerts, but can't restore.
 
 ## 3. Blob copy for the Grok bot
 
@@ -125,7 +127,6 @@ The Grok service principal has no access to the vaults.
 
 ## Not backed up / other
 
-- **stockyardsappserver:** its `QCIDBDMZ` (SQL Express) has a native backup only (section 1), with no off-server copy.
 - **devsqlserver:** native backups only, with no off-server copy.
 - **qcifinsql, qcilegalsql:** native backups, plus the private blob copy (section 4).
 - **devsqlserver, qcifinsql, qcilegalsql** have no Azure Backup. They're in the QCI Pay-As-You-Go subscription (tenant `bbc0108d-…`), where `Microsoft.RecoveryServices` isn't registered.
