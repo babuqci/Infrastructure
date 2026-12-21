@@ -101,7 +101,7 @@ The Grok service principal has no access to the vaults.
 
   Read after 12:30.
 - **Retention:** a lifecycle rule deletes blobs about 2 days after upload. Read daily.
-- **Access:** service principal `grok-qcidb-backup-reader` (appId `a2cbac61-4e5d-44be-ae60-2975469e4693`, tenant `22f93914-2800-4e30-96df-a85b20c8cc9c`). It has Storage Blob Data Reader on the `qcidb` container only. It can list and read, but not write or delete.
+- **Access:** service principal `grok-qcidb-backup-reader` (appId `a2cbac61-4e5d-44be-ae60-2975469e4693`, tenant `22f93914-2800-4e30-96df-a85b20c8cc9c`). It has Storage Blob Data Reader on the `qcidb` container only. It can list and read, but not write or delete. Since 2026-12-21 it also has Backup Reader on resource group `rg-qci-backups`, so it can read the vaults' items, jobs, policies and alerts (section 2). It can't back up, restore or change anything.
 - **Daily volume:** about 660 GB.
 - **Not copied:**
   - databases other than QCIDB;
