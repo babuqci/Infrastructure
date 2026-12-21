@@ -20,7 +20,7 @@ Retention is how many backups the folder keeps.
 | grqcisql01 | QCIDB | 01:00 | ~20 min | `K:\MSSQL\Backup\QCIDB` | newest 5 | `QCIDB_YYYYMMDD_HHMMSS.bak` |
 | grqcisql01 | QCIDB_BETGRW | 01:30 | ~45 min | `K:\MSSQL\Backup\QCIDB_BETGRW` | newest 5 | `QCIDB_BETGRW_YYYYMMDD_HHMMSS.bak` |
 | lammessqlserver | qcidb | 01:30 | <1 min | `K:\MSSQL\Backup\QCIDB` | newest 5 | `qcidb_YYYYMMDD_HHMMSS.bak` |
-| lammesplayersql | QCIDBDMZ, lammes, lammesdev | 01:30, 01:35, 01:40 | — | `K:\MSSQL\Backup\<DB>` | newest 5 | **pending**: a sysadmin must run `sql/create-backup-jobs-keep-count.sql` once (the folder is ready). Until then, Azure Backup only |
+| lammesplayersql | QCIDBDMZ, lammes, lammesdev | 01:30, 01:35, 01:40 | — | `K:\MSSQL\Backup\<DB>` | newest 5 | `<DB>_YYYYMMDD_HHMMSS.bak`. Jobs installed 2026-12-21; first run 2026-12-22 01:30 UTC, not yet verified |
 | neosqlserver | QCIDB | 08:00 | ~40 min | `K:\MSSQL\Backup\QCIDB` | 7 days | `QCIDB_FULL_YYYYMMDD_HHMMSS.bak` |
 | newdevelop2sql | QCIDB | 08:00 | ~30 min | `K:\MSSQL\Backup\QCIDB` | 7 days | `QCIDB_FULL_YYYYMMDD_HHMMSS.bak` |
 | newdevelopsql | QCIDB | 08:00 | ~50 min | `K:\MSSQL\Backup\QCIDB` | 7 days | `QCIDB_FULL_YYYYMMDD_HHMMSS.bak` |
@@ -32,7 +32,7 @@ Retention is how many backups the folder keeps.
 | stockyardsdbserver | QCIDBDMZ | 00:03 | ~1 min | `G:\MSSQL\Backup\QCIDBDMZ` | 7 days | same pattern |
 | stockyardsdbserver | STKYRD_TRANS | 00:04 | <1 min | `G:\MSSQL\Backup\STKYRD_TRANS` | 7 days | same pattern |
 | stockyardsdbserver | STOCKLAKE | 00:04 | ~1 min | `G:\MSSQL\Backup\STOCKLAKE` | 7 days | same pattern |
-| stockyardsappserver | QCIDBDMZ (Express) | 01:30 | — | `F:\MSSQL\Backup\QCIDBDMZ` | newest 5 | `QCIDBDMZ_YYYYMMDD_HHMMSS.bak`, uncompressed. Scheduled task `QCI - Backup QCIDBDMZ` (Express has no SQL Agent); **pending**: a sysadmin must run `sql/grant-system-backup-express.sql` once |
+| stockyardsappserver | QCIDBDMZ (Express) | 01:30 | <1 min | `F:\MSSQL\Backup\QCIDBDMZ` | newest 5 | `QCIDBDMZ_YYYYMMDD_HHMMSS.bak`, uncompressed (about 8 MB). Scheduled task `QCI - Backup QCIDBDMZ` (Express has no SQL Agent); first good run 2026-12-21 |
 | devsqlserver | QCIDB-Develop | 08:00 | ~1 h 40 min | `K:\MSSQL\Backup\QCIDB-Develop` | 7 days | — |
 | qcifinsql | QCIDB | 02:00 | <1 min | `F:\MSSQL\Backup` | 7 days | — |
 | qcilegalsql | QCIDB | 09:00 | ~35 min | `K:\MSSQL\Backup\QCIDB` | newest 5 | `QCIDB_YYYYMMDD_HHMMSS.bak`, **encrypted** (AES-256, certificate `QCI_BackupCert`) |
@@ -125,8 +125,7 @@ The Grok service principal has no access to the vaults.
 
 ## Not backed up / other
 
-- **stockyardsappserver:** its `QCIDBDMZ` (SQL Express) has no backup until the grant in section 1 is run.
-- **lammesplayersql:** no native backups until its job script is run (see section 1).
+- **stockyardsappserver:** its `QCIDBDMZ` (SQL Express) has a native backup only (section 1), with no off-server copy.
 - **devsqlserver:** native backups only, with no off-server copy.
 - **qcifinsql, qcilegalsql:** native backups, plus the private blob copy (section 4).
 - **devsqlserver, qcifinsql, qcilegalsql** have no Azure Backup. They're in the QCI Pay-As-You-Go subscription (tenant `bbc0108d-…`), where `Microsoft.RecoveryServices` isn't registered.
