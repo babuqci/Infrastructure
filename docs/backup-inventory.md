@@ -7,7 +7,7 @@ Every SQL server has up to three layers:
 1. **Native backups** — SQL Agent jobs write compressed `.bak` full backups to a local disk folder. No log or differential backups.
 2. **Azure Backup** — the `sql-daily-full` policy in a Recovery Services vault (`sql-daily-full-express` for SQL Express). Applies to 13 servers.
 3. **Blob copy for the Grok bot** — the newest native QCIDB `.bak` from 11 servers is copied to `https://qcisqlbakfiles.blob.core.windows.net/qcidb/<server>/<file>`.
-4. **Private blob copy** — QCIFinSQL and QCILegalSQL send their newest QCIDB `.bak` to `qcifinlegalbak/sqlbak` (section 4). The Grok bot has no access to it.
+4. **Private blob copy** — QCIFinSQL, QCILegalSQL and DevSQLServer send their newest QCIDB (DevSQLServer: QCIDB-Develop) `.bak` to `qcifinlegalbak/sqlbak` (section 4). The Grok bot has no access to it.
 
 ## 1. Native backups
 
@@ -111,24 +111,23 @@ The Grok service principal has Backup Reader on `rg-qci-backups`. It can see ite
   - devsqlserver, qcifinsql and qcilegalsql;
   - Azure Backup recovery points.
 
-## 4. Private blob copy (QCIFinSQL, QCILegalSQL)
+## 4. Private blob copy (QCIFinSQL, QCILegalSQL, DevSQLServer)
 
 - **Storage:** account `qcifinlegalbak` (resource group `rg-qci-private-backups`, QCI Internal, westus2, LRS), container `sqlbak`. Files are at `<server>/<native file name>`.
 - **Locked down:** shared-key access is off, so there are no account keys or SAS tokens. Public access is off, and TLS 1.2 is the minimum.
 - **Who can read:** only Babu's account, through Storage Blob Data Contributor on the account.
-- **Who can write:** each server signs in as its own service principal in the QCI Internal tenant: `qci-qcifinsql-bak-uploader` and `qci-qcilegalsql-bak-uploader`.
-  - Both have the write-only role `QCI Backup Blob Uploader` on the container; they can't read, list or delete.
+- **Who can write:** each server signs in as its own service principal in the QCI Internal tenant: `qci-qcifinsql-bak-uploader`, `qci-qcilegalsql-bak-uploader` and `qci-devsqlserver-bak-uploader` (added 2026-12-21).
+  - All three have the write-only role `QCI Backup Blob Uploader` on the container; they can't read, list or delete.
   - The VMs' own managed identities can't be used, because they belong to the Pay-As-You-Go tenant.
-  - Each secret is DPAPI-encrypted to the machine in `C:\ProgramData\QCI\BlobUpload\spn-private.json`, readable only by SYSTEM and Administrators. The secrets expire around 2027-12-19.
-- **Schedule:** the hourly task `QCI - Upload QCIDB backup to private blob` sends the newest single-file native QCIDB full. The QCILegalSQL weekly 64-file striped set isn't sent.
+  - Each secret is DPAPI-encrypted to the machine in `C:\ProgramData\QCI\BlobUpload\spn-private.json`, readable only by SYSTEM and Administrators. The secrets expire around 2027-12-19 (DevSQLServer's around 2027-12-21).
+- **Schedule:** the hourly task `QCI - Upload QCIDB backup to private blob` sends the newest single-file native QCIDB full (on DevSQLServer, `QCIDB-Develop`, about 107 GB a day). The QCILegalSQL weekly 64-file striped set isn't sent.
 - **What's sent:** QCILegalSQL's files stay encrypted with the `QCI_BackupCert` certificate, which is not stored here.
 - **Retention:** a lifecycle rule deletes files about 7 days after upload.
 - **Limit:** QCI Internal subscription Owners can still grant themselves access, because Azure permissions can't stop that. Assignments are visible in the account's Access control (IAM).
 
 ## Not backed up / other
 
-- **devsqlserver:** native backups only, with no off-server copy.
-- **qcifinsql, qcilegalsql:** native backups, plus the private blob copy (section 4).
+- **devsqlserver, qcifinsql, qcilegalsql:** native backups, plus the private blob copy (section 4).
 - **devsqlserver, qcifinsql, qcilegalsql** have no Azure Backup. They're in the QCI Pay-As-You-Go subscription (tenant `bbc0108d-…`), where `Microsoft.RecoveryServices` isn't registered.
 - **No user databases:** grqciapp01, lammesappserver, neoappserver, newdevelopapp, qcidemoapp, qcidevappserver, qcifinapp, qcihotfixapp, qciplayer and rsgappserver run SQL Express with system databases only.
 - **qci-portal-prod:** registered as a SQL VM, but no SQL instance is running.
