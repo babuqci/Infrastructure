@@ -121,7 +121,7 @@ The Grok service principal has Backup Reader on `rg-qci-backups`. It can see ite
   - The VMs' own managed identities can't be used, because they belong to the Pay-As-You-Go tenant.
   - Each secret is DPAPI-encrypted to the machine in `C:\ProgramData\QCI\BlobUpload\spn-private.json`, readable only by SYSTEM and Administrators. The secrets expire around 2027-12-19 (DevSQLServer's around 2027-12-21).
 - **Schedule:** the hourly task `QCI - Upload QCIDB backup to private blob` sends the newest single-file native QCIDB full (on DevSQLServer, `QCIDB-Develop`, about 107 GB a day). The QCILegalSQL weekly 64-file striped set isn't sent.
-- **What's sent:** QCILegalSQL's files stay encrypted with the `QCI_BackupCert` certificate, which is not stored here.
+- **What's sent:** QCILegalSQL's files stay encrypted with the `QCI_BackupCert` certificate, which is not stored here. Without that certificate and its private key they can't be restored. `sql/export-certificates.sql` exports it; as of 2026-12-22 no copy exists outside the server.
 - **Retention:** a lifecycle rule deletes files about 7 days after upload.
 - **Limit:** QCI Internal subscription Owners can still grant themselves access, because Azure permissions can't stop that. Assignments are visible in the account's Access control (IAM).
 
