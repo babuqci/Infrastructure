@@ -20,7 +20,7 @@ Retention is how many backups the folder keeps.
 | grqcisql01 | QCIDB | 01:00 | ~20 min | `K:\MSSQL\Backup\QCIDB` | newest 5 | `QCIDB_YYYYMMDD_HHMMSS.bak` |
 | grqcisql01 | QCIDB_BETGRW | 01:30 | ~45 min | `K:\MSSQL\Backup\QCIDB_BETGRW` | newest 5 | `QCIDB_BETGRW_YYYYMMDD_HHMMSS.bak` |
 | lammessqlserver | qcidb | 01:30 | <1 min | `K:\MSSQL\Backup\QCIDB` | newest 5 | `qcidb_YYYYMMDD_HHMMSS.bak` |
-| lammesplayersql | QCIDBDMZ, lammes, lammesdev | 01:30, 01:35, 01:40 | — | `K:\MSSQL\Backup\<DB>` | newest 5 | `<DB>_YYYYMMDD_HHMMSS.bak`. Jobs installed 2026-12-21; first run 2026-12-22 01:30 UTC, not yet verified |
+| lammesplayersql | QCIDBDMZ, lammes, lammesdev | 01:30, 01:35, 01:40 | — | `K:\MSSQL\Backup\<DB>` | newest 5 | `<DB>_YYYYMMDD_HHMMSS.bak`. Jobs installed 2026-12-21; first good run 2026-12-22 |
 | neosqlserver | QCIDB | 08:00 | ~40 min | `K:\MSSQL\Backup\QCIDB` | 7 days | `QCIDB_FULL_YYYYMMDD_HHMMSS.bak` |
 | newdevelop2sql | QCIDB | 08:00 | ~30 min | `K:\MSSQL\Backup\QCIDB` | 7 days | `QCIDB_FULL_YYYYMMDD_HHMMSS.bak` |
 | newdevelopsql | QCIDB | 08:00 | ~50 min | `K:\MSSQL\Backup\QCIDB` | 7 days | `QCIDB_FULL_YYYYMMDD_HHMMSS.bak` |
@@ -128,7 +128,7 @@ The Grok service principal has Backup Reader on `rg-qci-backups`. It can see ite
 ## Not backed up / other
 
 - **devsqlserver, qcifinsql, qcilegalsql:** native backups, plus the private blob copy (section 4).
-- **devsqlserver, qcifinsql, qcilegalsql** have no Azure Backup. They're in the QCI Pay-As-You-Go subscription (tenant `bbc0108d-…`), where `Microsoft.RecoveryServices` isn't registered.
+- **devsqlserver, qcifinsql, qcilegalsql** have no Azure Backup. They're in the QCI Pay-As-You-Go subscription (tenant `bbc0108d-…`), where `Microsoft.RecoveryServices` isn't registered. Registering it was refused on 2026-12-22 (AuthorizationFailed); it needs Contributor or Owner on the whole subscription. Until then the private blob copy is their Azure backup.
 - **No user databases:** grqciapp01, lammesappserver, neoappserver, newdevelopapp, qcidemoapp, qcidevappserver, qcifinapp, qcihotfixapp, qciplayer and rsgappserver run SQL Express with system databases only.
 - **qci-portal-prod:** registered as a SQL VM, but no SQL instance is running.
 - **Older vaults:**
