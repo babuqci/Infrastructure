@@ -30,6 +30,11 @@
   outside the window. Both are safe: pages a shrink already moved stay moved, and a table move rolls back.
   A second start in the middle of the window picks up again after such a stop.
 
+  Table moves and the extended-property marker run as database user dbo (EXEC ... AS USER), so code the database
+  owner controls (DDL triggers, functions in check constraints or computed columns) never runs with this job's
+  sysadmin rights. That holds only while the database has TRUSTWORTHY off, so the job refuses to install or run
+  when it is on.
+
   Both jobs are disabled once the target is reached. Safe to re-run: recreates the jobs (refuses while the
   reclaim job is running). Log: <SQL log dir>\QCI_ReclaimSpace.txt (appended each night).
   Managed by QCI Infrastructure repo (sql/create-reclaim-space-job-customer.sql).
@@ -46,6 +51,8 @@ IF CAST(SERVERPROPERTY('ProductMajorVersion') AS int) < 14
 BEGIN RAISERROR(N'Needs SQL Server 2017 or later; nothing created.', 16, 1); RETURN; END;
 IF DB_ID(@db) IS NULL
 BEGIN RAISERROR(N'Database %s not found; nothing created.', 16, 1, @db); RETURN; END;
+IF (SELECT is_trustworthy_on FROM sys.databases WHERE name = @db) = 1
+BEGIN RAISERROR(N'Database %s has TRUSTWORTHY on, so table moves run as dbo could reach server scope. Turn it off (ALTER DATABASE ... SET TRUSTWORTHY OFF) or do not use this job; nothing created.', 16, 1, @db); RETURN; END;
 IF @startHour NOT BETWEEN 0 AND 22 OR @endHour NOT BETWEEN 1 AND 23 OR @endHour <= @startHour
 BEGIN RAISERROR(N'Window %d:00-%d:00 is not valid (0-23, start before end, not across midnight); nothing created.', 16, 1, @startHour, @endHour); RETURN; END;
 
@@ -75,6 +82,8 @@ DECLARE @oid int, @name nvarchar(300), @above bigint, @lobAbove bigint, @tot big
 IF @dryrun = 0 AND (GETDATE() < @start OR GETDATE() >= @end)
 BEGIN PRINT N''Outside the {window} window; not starting.''; RETURN; END;
 IF @dryrun = 1 SET @end = DATEADD(hour, 3, GETDATE());
+IF (SELECT is_trustworthy_on FROM sys.databases WHERE database_id = DB_ID()) = 1
+BEGIN RAISERROR(N''TRUSTWORTHY is on for this database, so table moves run as dbo could reach server scope; not starting.'', 16, 1); RETURN; END;
 
 SELECT @size = size / 128, @used = FILEPROPERTY(name, ''SpaceUsed'') / 128 FROM sys.database_files WHERE file_id = @fileId;
 SET @target = CEILING(@used * 1.15 / 1024.0) * 1024;  -- used + 15%, whole GB
@@ -97,8 +106,10 @@ BEGIN
         RAISERROR(@msg, 0, 1) WITH NOWAIT;
         IF @dryrun = 0
         BEGIN
+            EXECUTE AS USER = N''dbo'';  -- database scope only: DDL triggers cannot use the server rights of this job
             IF EXISTS (SELECT 1 FROM sys.extended_properties WHERE class = 0 AND name = N''QCI_Reclaim_LeaveAt'')
                 EXEC sys.sp_dropextendedproperty @name = N''QCI_Reclaim_LeaveAt'';
+            REVERT;
             EXEC msdb.dbo.sp_update_job @job_name = @job, @enabled = 0;
             EXEC msdb.dbo.sp_update_job @job_name = @watch, @enabled = 0;
         END;
@@ -210,7 +221,7 @@ COMMIT;'';
         RAISERROR(@msg, 0, 1) WITH NOWAIT;
         IF @dryrun = 0 AND @sql IS NOT NULL
         BEGIN TRY
-            EXEC (@sql);
+            EXEC (@sql) AS USER = N''dbo'';  -- database scope only: triggers, UDFs and constraints cannot use the server rights of this job
         END TRY
         BEGIN CATCH
             IF @@TRANCOUNT > 0 ROLLBACK;
@@ -224,10 +235,12 @@ COMMIT;'';
     IF @defer = 1 BEGIN WAITFOR DELAY ''00:05:00''; CONTINUE; END;  -- do not shrink onto tables not moved yet
     IF @left = 1  -- remember the cut, so the next attempt at it (even after the watchdog stops this run) rebuilds
     BEGIN
+        EXECUTE AS USER = N''dbo'';
         IF EXISTS (SELECT 1 FROM sys.extended_properties WHERE class = 0 AND name = N''QCI_Reclaim_LeaveAt'')
             EXEC sys.sp_updateextendedproperty @name = N''QCI_Reclaim_LeaveAt'', @value = @next;
         ELSE
             EXEC sys.sp_addextendedproperty @name = N''QCI_Reclaim_LeaveAt'', @value = @next;
+        REVERT;
     END;
 
     -- 2. Shrink one step. Nothing in this batch can interrupt a running shrink; the watchdog job does.
