@@ -1,8 +1,7 @@
 [Unit]
 Description=Limit the Azure metadata address to root and the access portal
 After=network-pre.target ufw.service
-Before=qci-customer-control-api.service qci-control-gateway.service qci-control-signer.service
-Before=qci-control-site-sync.service qci-control-catalog-refresh.service
+Before=hub.service
 
 [Service]
 Type=oneshot
