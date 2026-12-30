@@ -1,0 +1,13 @@
+{
+  "Name": "QCI Access Portal Firewall Rules",
+  "IsCustom": true,
+  "Description": "Read one NSG and manage its security rules. Used by internal.qcicloud.com; assign on single NSGs only.",
+  "Actions": [
+    "Microsoft.Network/networkSecurityGroups/read",
+    "Microsoft.Network/networkSecurityGroups/securityRules/read",
+    "Microsoft.Network/networkSecurityGroups/securityRules/write",
+    "Microsoft.Network/networkSecurityGroups/securityRules/delete"
+  ],
+  "NotActions": [],
+  "AssignableScopes": ["/subscriptions/b7e90e29-6cd5-4df4-bdbd-1bf574510709/resourceGroups/QCIDevelopment"]
+}

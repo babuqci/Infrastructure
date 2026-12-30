@@ -1,0 +1,36 @@
+[Unit]
+Description=QCI access portal (internal.qcicloud.com)
+After=network-online.target qci-access-imds-guard.service
+Wants=network-online.target
+Requires=qci-access-imds-guard.service
+
+[Service]
+User=qci-access
+Group=qci-access
+WorkingDirectory=/opt/qci-access
+Environment=PYTHONPATH=/opt/qci-access/app PYTHONDONTWRITEBYTECODE=1
+Environment=QCI_ACCESS_BASE_URL=https://internal.qcicloud.com
+Environment=QCI_ACCESS_DOMAIN=quickcustomintelligence.com
+Environment=QCI_ACCESS_GOOGLE_SECRET_FILE=/etc/qci-access/google_client.secret
+Environment=QCI_ACCESS_SESSION_SECRET_FILE=/etc/qci-access/session.key
+# QCI_ACCESS_GOOGLE_CLIENT_ID=...
+EnvironmentFile=/etc/qci-access/app.env
+ExecStart=/opt/qci-access/venv/bin/python -m qci_access.web
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

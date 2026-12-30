@@ -1,0 +1,25 @@
+{% extends "base.html" %}{% block body %}
+<header><b>QCI server access</b><span>{{ email }} · <a href="/logout">Sign out</a></span></header>
+<main>
+{% if messages %}<div role="status">{% for kind, text in messages %}<p class="{{ kind }}">{{ text }}</p>{% endfor %}</div>{% endif %}
+<h1>Open access for an IP address</h1>
+<p class="muted">Pick the services you need. You still sign in to each server with your own account.</p>
+<form method="post" action="/add">
+<div class="ip"><label>IP address<input type="text" name="ip" value="{{ my_ip }}" inputmode="decimal" autocomplete="off" required></label>
+<span class="muted">Filled in with the address you are using now.</span></div>
+<div class="wrap"><table><thead><tr><th>Server</th><th>Address</th>
+{% for s, ports in services.items() %}<th class="c">{{ s }} ({{ ports|join(', ') }})</th>{% endfor %}</tr></thead><tbody>
+{% for name, address in servers.items() %}<tr><th scope="row">{{ name }}</th><td>{{ address }}</td>
+{% for s in services %}<td class="c"><label><input type="checkbox" name="open" value="{{ name }}:{{ s }}" aria-label="{{ s }} on {{ name }}"></label></td>{% endfor %}</tr>
+{% endfor %}</tbody></table></div>
+<p><button>Open access</button> <span class="muted">Azure can take a minute to apply it.</span></p>
+</form>
+<h2>Your entries</h2>
+{% if entries %}<div class="wrap"><table><thead><tr><th>Server</th><th>IP address</th><th>Services</th><th>Added</th><th></th></tr></thead><tbody>
+{% for e in entries %}<tr><th scope="row">{{ e.server }}</th><td>{{ e.ip }}</td><td>{{ e.services|join(', ') }}</td><td>{{ e.added }}</td>
+<td><form method="post" action="/remove"><input type="hidden" name="server" value="{{ e.server }}"><input type="hidden" name="rule" value="{{ e.rule }}">
+<button class="quiet" aria-label="Remove {{ e.ip }} from {{ e.server }}">Remove</button></form></td></tr>
+{% endfor %}</tbody></table></div>
+<p class="muted">Removing an entry blocks new connections from that address, unless another firewall rule also allows it.</p>
+{% else %}<p class="muted">You have no entries.</p>{% endif %}
+</main>{% endblock %}

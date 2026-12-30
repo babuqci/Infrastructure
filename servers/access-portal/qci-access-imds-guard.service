@@ -1,0 +1,11 @@
+[Unit]
+Description=Limit the Azure metadata address to root and the access portal
+After=network-pre.target ufw.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/qci-access/imds-guard.sh
+
+[Install]
+WantedBy=multi-user.target
