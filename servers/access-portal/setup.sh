@@ -10,7 +10,7 @@ install -d -m 755 $APP $APP/app $APP/app/qci_access $APP/app/qci_access/template
 install -d -m 750 -g qci-access $CONF
 install -m 644 "$SRC"/qci_access/*.py $APP/app/qci_access/
 install -m 644 "$SRC"/qci_access/templates/*.html $APP/app/qci_access/templates/
-install -m 755 "$SRC/imds-guard.sh" $APP/
+install -m 755 "$SRC/imds-guard.sh" "$SRC/set-google-client.sh" $APP/
 [ -x $APP/venv/bin/python ] || python3 -m venv $APP/venv
 $APP/venv/bin/pip install -q --disable-pip-version-check --require-hashes --only-binary :all: -r "$SRC/requirements.txt"
 [ -s $CONF/session.key ] || (umask 077; openssl rand -hex 32 > $CONF/session.key)
@@ -39,5 +39,5 @@ if [ -s $CONF/google_client.secret ] && grep -q '=.' $CONF/app.env; then
   systemctl restart qci-access
   curl -fsS --retry 10 --retry-delay 1 --retry-connrefused -o /dev/null http://127.0.0.1:8010/healthz && echo "portal running"
 else
-  echo "portal installed but not started: Google client ID or secret missing in $CONF"
+  echo "portal installed but not started: run sudo $APP/set-google-client.sh"
 fi
