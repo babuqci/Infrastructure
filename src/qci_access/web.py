@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 from collections import defaultdict
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from .firewall import SERVERS, SERVICES, Firewall, FirewallError, parse_ip
 
 GOOGLE_METADATA = "https://accounts.google.com/.well-known/openid-configuration"
+SESSION_SECONDS = 8 * 3600
 TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 audit = logging.getLogger("qci_access.audit")
 
@@ -45,8 +47,9 @@ def is_allowed(userinfo: dict, domain: str) -> bool:
 
 
 def current_email(request: Request) -> str:
-    user = request.session.get("user")
-    if not user:
+    user = request.session.get("user") or {}
+    # The cookie is re-signed on every response, so its own age never ends an active session.
+    if time.time() - user.get("at", 0) > SESSION_SECONDS:
         raise NeedLogin
     return user["email"]
 
@@ -68,7 +71,7 @@ def create_app(settings: Settings, firewall: Firewall, client_secret: str, sessi
                lifespan=None) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.add_middleware(SessionMiddleware, secret_key=session_secret, session_cookie="__Host-qci_access",
-                       max_age=8 * 3600, same_site="lax", https_only=True)
+                       max_age=SESSION_SECONDS, same_site="lax", https_only=True)
     oauth = OAuth()
     oauth.register("google", client_id=settings.google_client_id, client_secret=client_secret,
                    server_metadata_url=GOOGLE_METADATA, client_kwargs={"scope": "openid email profile"})
@@ -125,7 +128,7 @@ def create_app(settings: Settings, firewall: Firewall, client_secret: str, sessi
         if not is_allowed(info, settings.allowed_domain):
             return signed_out(request, f"{info.get('email', 'This account')} is not a {settings.allowed_domain} account.", 403)
         request.session.clear()
-        request.session["user"] = {"email": info["email"].lower()}
+        request.session["user"] = {"email": info["email"].lower(), "at": time.time()}
         return RedirectResponse("/", status_code=303)
 
     @app.get("/logout")

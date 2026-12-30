@@ -1,5 +1,6 @@
 import base64
 import json
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -47,8 +48,9 @@ def client(fw):
     return TestClient(app, base_url=BASE, follow_redirects=False, headers={"Origin": BASE})
 
 
-def sign_in(client, email=ME, secret=SECRET):
-    data = base64.b64encode(json.dumps({"user": {"email": email}}).encode())
+def sign_in(client, email=ME, secret=SECRET, hours_ago=0.0):
+    user = {"email": email, "at": time.time() - hours_ago * 3600}
+    data = base64.b64encode(json.dumps({"user": user}).encode())
     client.cookies.set("__Host-qci_access", TimestampSigner(secret).sign(data).decode())
 
 
@@ -73,6 +75,19 @@ def test_login_required(client, fw, method, path):
 
 def test_forged_cookie_rejected(client):
     sign_in(client, secret="wrong")
+    assert client.get("/").headers["location"] == "/login"
+
+
+def test_sign_in_ends_after_eight_hours_even_if_active(client):
+    sign_in(client, hours_ago=7.9)
+    assert client.get("/").status_code == 200
+    sign_in(client, hours_ago=8.1)  # a freshly signed cookie, as an active session would have
+    assert client.get("/").headers["location"] == "/login"
+
+
+def test_session_without_sign_in_time_rejected(client):
+    data = base64.b64encode(json.dumps({"user": {"email": ME}}).encode())
+    client.cookies.set("__Host-qci_access", TimestampSigner(SECRET).sign(data).decode())
     assert client.get("/").headers["location"] == "/login"
 
 
