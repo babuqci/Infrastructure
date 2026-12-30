@@ -31,6 +31,7 @@ PRIORITIES = range(2000, 4000)  # hand-made rules sit below 2000
 RULE_NAME = re.compile(r"portal-[a-z0-9-]+")
 DESCRIPTION = re.compile(r"portal v1 \| (\S+) \| (\d{4}-\d\d-\d\d)")
 ATTEMPTS = 6
+MAX_ADDRESSES = 10  # per employee and server, so one person cannot use up an NSG's 1000 rules
 
 
 class FirewallError(Exception):
@@ -98,6 +99,9 @@ class Firewall:
                 entry = mine and to_entry(server, mine)
                 if mine and (not entry or entry.email != email):
                     raise FirewallError(f"Rule {name} was changed by hand")
+                owned = sum(1 for r in rules if (e := to_entry(server, r)) and e.email == email)
+                if not mine and owned >= MAX_ADDRESSES:
+                    raise FirewallError(f"You already have {MAX_ADDRESSES} IP addresses here; remove one first")
                 wanted = services | set(entry.services if entry else ())
                 used = {r["properties"]["priority"] for r in rules}
                 priority = mine["properties"]["priority"] if mine else next((p for p in PRIORITIES if p not in used), None)

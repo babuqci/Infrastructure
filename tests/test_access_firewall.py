@@ -121,6 +121,17 @@ def test_busy_nsg_is_retried(arm):
     assert len(arm.rules["NewDevelopSQL"]) == 1
 
 
+def test_ten_addresses_per_person_and_server(arm):
+    for n in range(10):
+        run(arm, lambda fw, n=n: fw.add(ME, "NewDevelopSQL", f"68.8.85.{n}", {"SQL"}))
+    with pytest.raises(FirewallError, match="10 IP addresses"):
+        run(arm, lambda fw: fw.add(ME, "NewDevelopSQL", IP, {"SQL"}))
+    run(arm, lambda fw: fw.add(ME, "NewDevelopSQL", "68.8.85.0", {"RDP"}))  # more services on a known address
+    run(arm, lambda fw: fw.add(ME, "qcihotfixsql", IP, {"SQL"}))
+    run(arm, lambda fw: fw.add(OTHER, "NewDevelopSQL", IP, {"SQL"}))
+    assert len(arm.rules["NewDevelopSQL"]) == 11
+
+
 def test_azure_refusal_is_reported(arm):
     arm.fail["PUT", "NewDevelopSQL"] = [(403, "AuthorizationFailed")]
     with pytest.raises(FirewallError, match="AuthorizationFailed"):
